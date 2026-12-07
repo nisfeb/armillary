@@ -3,5 +3,6 @@
   "info": "Sell model inference from your ship",
   "color": "#1E1B4B",
   "image": "/grubbery/tiles/icon/armillary",
-  "href": "/apps/armillary"
+  "href": "/apps/armillary",
+  "kind": "app"
 }
