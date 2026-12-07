@@ -68,6 +68,7 @@
             color+s+'#1E1B4B'
             image+s+'/grubbery/tiles/icon/armillary'
             href+s+'/apps/armillary'
+            kind+s+'app'
         ==
       =/  link=json
         %-  pairs:enjs:format
