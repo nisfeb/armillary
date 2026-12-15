@@ -1,7 +1,7 @@
 {
   "title": "Armillary",
   "info": "Sell model inference from your ship",
-  "color": "#1E1B4B",
+  "color": "#c05621",
   "image": "/grubbery/tiles/icon/armillary",
   "href": "/apps/armillary",
   "kind": "app"
