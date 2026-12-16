@@ -667,6 +667,7 @@
     var self = me.self || '';
     var mine = !!self && me.vendor === self;
     var hasReins = (provs || []).some(function (p) { return p.kind === 'reins'; });
+    var hasModels = !!((reins && reins.models) || []).length;
     var step = function (ok, text) { return '<li>' + (ok ? '<span class="pos">done</span> ' : '<span class="muted">to do</span> ') + text + '</li>'; };
     return '<div class="card"><h2>Your own use</h2>' +
       '<p class="muted">For running your own inference: with this ship as its own vendor, calls on its own keys need no balance and are not charged, and its own searches neither. Leave it off to test the payment rails on yourself.</p>' +
@@ -676,7 +677,8 @@
       step(!!s.own_free, 'My own ship is not charged') +
       '</ul>' +
       (reins && reins.available && !hasReins
-        ? '<p class="muted">Reins is installed on this ship (' + esc(reinsSummary(reins)) + '). <button data-use-reins="1">Use Reins models</button></p>'
+        ? '<p class="muted">Reins is installed on this ship (' + esc(reinsSummary(reins)) + ').' +
+          (hasModels ? ' <button data-use-reins="1">Use Reins models</button>' : '') + '</p>'
         : '') +
       '<div class="inline"><div class="field"><label><input id="own-free" type="checkbox"' + (s.own_free ? ' checked' : '') + '> My own ship is not charged</label></div>' +
       '<div class="field"><button data-save-own="1">Save</button></div></div></div>';
@@ -1064,19 +1066,28 @@
     var took = d.fetch_ms ? ', in ' + (Number(d.fetch_ms) / 1000).toFixed(1) + ' s' : '';
     return 'As of ' + esc(age) + ' ago' + took + '. Your ship rereads it every five minutes; Refresh reads it now.';
   }
-  function reinsAccountCard(d, reins, provs) {
+  function reinsAccountCard(d, reins, provs, cat) {
     if (!reins || !reins.available) return '';
-    var usingReins = !!(d && d.free && (provs || []).some(function (p) { return p.kind === 'reins'; }));
+    var rids = (provs || []).filter(function (p) { return p.kind === 'reins'; }).map(function (p) { return p.id; });
+    var enabled = cat
+      ? (cat || []).some(function (r) { return r.enabled && rids.indexOf(r.provider) >= 0; })
+      : rids.length > 0;
+    var usingReins = !!(d && d.free && enabled);
+    var hasModels = (reins.models || []).length > 0;
     var sum = reinsSummary(reins);
     if (usingReins) {
       return '<div class="card" id="reins-account-card"><h2>Reins models</h2>' +
         '<p><span class="pos">Active</span> &middot; ' + esc(sum) + '.</p></div>';
     }
+    if (!hasModels) {
+      return '<div class="card" id="reins-account-card"><h2>Reins on this ship</h2>' +
+        '<p class="muted">' + esc(sum) + '.</p></div>';
+    }
     return '<div class="card" id="reins-account-card"><h2>Use Reins models</h2>' +
-      '<p>Reins is installed on this ship (' + esc(sum) + '). Use your Reins models as this ship\'s inference provider with no API keys or per-token billing.</p>' +
+      '<p>Reins is installed on this ship (' + esc(sum) + '). Use your Reins models for this ship\'s own free inference with no API keys or per-token billing.</p>' +
       '<button data-use-reins="1">Use Reins models</button></div>';
   }
-  function myAccount(d, plans, reins, provs) {
+  function myAccount(d, plans, reins, provs, cat) {
     reins = reins || myReins;
     var vendor = (d && d.vendor) || '';
     myVendor = vendor;
@@ -1089,7 +1100,7 @@
       '<input id="v-ship" value="' + esc(vendor) + '" placeholder="~wex"></div>' +
       '<div class="field"><label>&nbsp;</label><button data-set-vendor="1">Save</button>' +
       '<button data-refresh-view="1">Refresh</button></div></div></div>';
-    if (!vendor) return out + reinsAccountCard(d, reins, provs) +
+    if (!vendor) return out + reinsAccountCard(d, reins, provs, cat) +
       '<p class="muted">Name a vendor ship above to open an account on it. Talon sets this for you when you add the Armillary provider.</p>' +
       '<p class="muted">Running a service of your own instead? Switch on Provider mode in the header.</p>';
     myCheckouts = (d && d.checkouts) || {};
@@ -1097,10 +1108,10 @@
     // so a balance and a top-up would only confuse
     if (d && d.free) {
       return out + '<div class="card"><h2>Your own inference</h2><p>This ship serves its own models and nothing is charged. Your apps use the providers set up under Provider mode.</p></div>' +
-        reinsAccountCard(d, reins, provs) +
+        reinsAccountCard(d, reins, provs, cat) +
         usageCard(d);
     }
-    out += reinsAccountCard(d, reins, provs);
+    out += reinsAccountCard(d, reins, provs, cat);
     out += '<div class="card"><h2>Balance</h2>' +
       '<p style="font-size:1.6rem;margin:.2rem 0">$' + signed(d && d.balance) + '</p>' +
       '<p class="muted">' + freshness(d) + '</p>' +
@@ -1528,16 +1539,36 @@
     // by then the person may be somewhere else: draw only what the view
     // is still showing
     var draw = drawer();
+    // fetch /reins in the background so customer and vendor pages draw
+    // without waiting on scries; redraw only if status changed and idle
+    function probeReins(onChange) {
+      api('/reins').then(function (rn) {
+        if (!rn) return;
+        var prev = JSON.stringify(myReins);
+        var next = JSON.stringify(rn);
+        myReins = rn;
+        if (prev !== next && !typing() && !dirty) onChange(rn);
+      }).catch(function () {});
+    }
     if (r.name === 'my-account') {
       p = api('/account').then(function (d) {
         return api('/plans').catch(function () { return []; }).then(function (pl) {
-          return api('/reins').catch(function () { return myReins; }).then(function (rn) {
-            myReins = rn || myReins;
-            return api('/providers').catch(function () { return []; }).then(function (pv) {
-              myPlans = pl || [];
-              draw(myAccount(d, myPlans, myReins, pv || []));
-              payWatch();   // a checkout opened before a reload is still watched
-            });
+          myPlans = pl || [];
+          draw(myAccount(d, myPlans, myReins, [], null));
+          payWatch();   // a checkout opened before a reload is still watched
+          // populate Reins status asynchronously so Account never waits on /reins
+          Promise.all([
+            api('/reins').catch(function () { return myReins; }),
+            api('/providers').catch(function () { return []; }),
+            api('/catalog').catch(function () { return null; }),
+          ]).then(function (xs) {
+            var rn = xs[0] || myReins;
+            var pv = xs[1] || [];
+            var ct = xs[2];
+            myReins = rn;
+            if (rn.available && !typing() && !dirty) {
+              draw(myAccount(d, myPlans, rn, pv, ct));
+            }
           });
         });
       });
@@ -1549,9 +1580,9 @@
             return api('/providers').catch(function () { return []; }).then(function (pv) {
               return api('/refunds-due').catch(function () { return []; }).then(function (rd) {
                 return api('/account').catch(function () { return {}; }).then(function (me) {
-                  return api('/reins').catch(function () { return myReins; }).then(function (rn) {
-                    myReins = rn || myReins;
-                    draw(payments(st, pl || [], lg || [], planEditing, pv || [], rd || [], me || {}, myReins));
+                  draw(payments(st, pl || [], lg || [], planEditing, pv || [], rd || [], me || {}, myReins));
+                  probeReins(function (rn) {
+                    draw(payments(st, pl || [], lg || [], planEditing, pv || [], rd || [], me || {}, rn));
                   });
                 });
               });
@@ -1599,10 +1630,9 @@
         .then(function (d) { draw(account(r.ship, d, minted)); });
     } else {
       p = api('/providers').then(function (rows) {
-        return api('/reins').catch(function () { return myReins; }).then(function (rn) {
-          myReins = rn || myReins;
-          draw(providers(rows || [], tests, editing, myReins));
-        });
+        var list = rows || [];
+        draw(providers(list, tests, editing, myReins));
+        probeReins(function (rn) { draw(providers(list, tests, editing, rn)); });
       });
     }
     // a checkout's last word outlives the redraw that follows it
@@ -1915,16 +1945,27 @@
         .catch(function (e) { say(e.message, true); });
     } else if (d.addReins) {
       say('adding Reins provider');
-      post('/providers', { id: 'reins', name: 'Reins', kind: 'reins' }).catch(function (e) {
-        if (!/already a provider/.test(e.message || '')) throw e;
-      }).then(function () {
-        say('importing models from Reins');
-        return post('/providers/reins/import').then(function (r) {
-          tests.reins = { text: 'added ' + r.added + ', all switched off: switch on what you sell under Catalog', bad: false };
-          say('Reins added, ' + r.added + ' models imported');
-        }).catch(function (e) {
-          tests.reins = { text: 'provider added; ' + (e.message || e), bad: true };
-          say('Reins added (' + (e.message || e) + ')', true);
+      api('/providers').catch(function () { return []; }).then(function (provs) {
+        var list = provs || [];
+        var existing = list.filter(function (p) { return p.kind === 'reins'; })[0];
+        var pid = existing ? existing.id : 'reins';
+        var taken = function (id) { return list.some(function (p) { return p.id === id; }); };
+        if (!existing && taken(pid)) {
+          pid = 'reins-local';
+          for (var n = 2; taken(pid); n++) pid = 'reins-' + n;
+        }
+        var ensure = existing
+          ? Promise.resolve()
+          : post('/providers', { id: pid, name: 'Reins', kind: 'reins' });
+        return ensure.then(function () {
+          say('importing models from Reins');
+          return post('/providers/' + seg(pid) + '/import').then(function (r) {
+            tests[pid] = { text: 'added ' + r.added + ', all switched off: switch on what you use under Catalog', bad: false };
+            say('Reins added, ' + r.added + ' models imported');
+          }).catch(function (e) {
+            tests[pid] = { text: 'provider added; ' + (e.message || e), bad: true };
+            say('Reins added (' + (e.message || e) + ')', true);
+          });
         });
       }).then(later).catch(function (e) { say(e.message, true); });
     } else if (d.useReins) {
@@ -1939,37 +1980,64 @@
             return null;
           }
         }
-        return api('/providers').catch(function () { return []; }).then(function (provs) {
-          var existing = (provs || []).filter(function (p) { return p.kind === 'reins'; })[0];
-          if (existing) { pid = existing.id; return null; }
-          return post('/providers', { id: 'reins', name: 'Reins', kind: 'reins' });
-        }).then(function () {
-          say('importing models from Reins');
-          return post('/providers/' + seg(pid) + '/import').catch(function () { return { added: 0 }; });
-        }).then(function () {
-          return api('/catalog').then(function (cat) {
-            var rows = cat || [];
-            var changed = false;
-            var reinsIds = [];
-            rows.forEach(function (r) {
-              if (r.provider === pid) {
-                if (!r.enabled) { r.enabled = true; changed = true; }
-                reinsIds.push(r.id);
-              }
-            });
-            var saveCat = changed ? post('/catalog', rows, 'PUT') : Promise.resolve();
-            return saveCat.then(function () { return reinsIds; });
+        return Promise.all([
+          api('/providers').catch(function () { return []; }),
+          api('/catalog').catch(function () { return []; }),
+        ]).then(function (xs) {
+          var provs = xs[0] || [];
+          var catBefore = xs[1] || [];
+          var existing = provs.filter(function (p) { return p.kind === 'reins'; })[0];
+          var taken = function (id) { return provs.some(function (p) { return p.id === id; }); };
+          if (existing) {
+            pid = existing.id;
+          } else if (taken(pid)) {
+            pid = 'reins-local';
+            for (var n = 2; taken(pid); n++) pid = 'reins-' + n;
+          }
+          var beforeIds = {};
+          var hadEnabled = false;
+          catBefore.forEach(function (r) {
+            if (r.provider === pid) {
+              beforeIds[r.id] = true;
+              if (r.enabled) hadEnabled = true;
+            }
           });
-        }).then(function (reinsIds) {
-          if (!reinsIds.length) return null;
+          var ensure = existing
+            ? Promise.resolve()
+            : post('/providers', { id: pid, name: 'Reins', kind: 'reins' });
+          return ensure.then(function () {
+            say('importing models from Reins');
+            return post('/providers/' + seg(pid) + '/import');
+          }).then(function () {
+            return api('/catalog').then(function (cat) {
+              var rows = cat || [];
+              var changed = false;
+              var enabledIds = [];
+              rows.forEach(function (r) {
+                if (r.provider === pid) {
+                  // enable newly imported rows, or all rows if none were enabled yet;
+                  // leave rows the owner already switched off alone
+                  if (!r.enabled && (!beforeIds[r.id] || !hadEnabled)) {
+                    r.enabled = true;
+                    changed = true;
+                  }
+                  if (r.enabled) enabledIds.push(r.id);
+                }
+              });
+              if (!enabledIds.length) throw new Error('no Reins models available to enable');
+              var saveCat = changed ? post('/catalog', rows, 'PUT') : Promise.resolve();
+              return saveCat.then(function () { return enabledIds; });
+            });
+          });
+        }).then(function (enabledIds) {
           return api('/suggested').catch(function () { return { tiers: {}, features: {} }; }).then(function (sg) {
             var tiers = Object.assign({}, (sg && sg.tiers) || {});
             var feats = Object.assign({}, (sg && sg.features) || {});
             if (!tiers.frontier) {
               var pick = ['claude-code/claude-opus-5-5', 'claude-code/claude-sonnet-5-5', 'claude-code/default']
-                .filter(function (id) { return reinsIds.indexOf(id) >= 0; })[0] || reinsIds[0];
+                .filter(function (id) { return enabledIds.indexOf(id) >= 0; })[0] || enabledIds[0];
               tiers.frontier = pick;
-              return post('/suggested', { tiers: tiers, features: feats }, 'PUT').catch(function () { return null; });
+              return post('/suggested', { tiers: tiers, features: feats }, 'PUT');
             }
             return null;
           });
@@ -1979,16 +2047,19 @@
             return saveSettings({ own_free: true });
           });
         }).then(function () {
-          if (self && vend !== self) {
-            say('setting this ship as its own vendor');
-            return post('/vendor', { ship: self }, 'PUT');
-          }
-          return null;
-        }).then(function () {
-          return api('/keys').catch(function () { return []; }).then(function (ks) {
-            if (ks && ks.length) return null;
-            say('minting an inference key');
-            return post('/keys', { name: 'reins' });
+          var switched = !!(self && vend !== self);
+          var setV = switched ? post('/vendor', { ship: self }, 'PUT') : Promise.resolve();
+          return setV.then(function () {
+            // always mint when switching vendor (matching useThisShip), else only when no key exists
+            if (switched) {
+              say('minting an inference key from this ship');
+              return post('/keys', { name: 'reins' });
+            }
+            return api('/keys').catch(function () { return []; }).then(function (ks) {
+              if (ks && ks.length) return null;
+              say('minting an inference key');
+              return post('/keys', { name: 'reins' });
+            });
           });
         }).then(function () {
           say('Reins models are active for this ship');

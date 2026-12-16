@@ -23,6 +23,7 @@
 ++  ring-cap       500
 ++  max-body       4.194.304
 ++  max-audio      16.777.216                   ::  a transcription's body, its audio in base64
+++  max-reins-concurrent  4                     ::  cap on concurrent ephemeral Reins sessions
 ::  ==  time
 ::
 ::  +unix-secs: seconds since 1970, 0 before it
@@ -412,11 +413,9 @@
     ?:  =('openrouter' kind)  %openrouter
     ?:  =('reins' kind)  %reins
     %openai-compatible
-  =/  base=@t  (gs jon 'base_url')
-  ?:  ?:  ?=(%reins akind)
-        (gth (met 3 base) max-url)
-      |(=('' base) (gth (met 3 base) max-url))
-    [%| ?:(?=(%reins akind) 'base_url: at most 500 bytes' 'base_url: 1 to 500 bytes')]
+  =/  base=@t  ?:(?=(%reins akind) '' (gs jon 'base_url'))
+  ?:  &(!?=(%reins akind) |(=('' base) (gth (met 3 base) max-url)))
+    [%| 'base_url: 1 to 500 bytes']
   =/  name=@t  ?:(=('' (gs jon 'name')) id (gs jon 'name'))
   ?:  (gth (met 3 name) max-id)  [%| 'name: 1 to 64 bytes']
   =/  host=@t  ?.(?=(%reins akind) '' (trim-cord (gs jon 'host')))
@@ -2671,7 +2670,7 @@
   ^-  ?
   (lien reins-chat-agents |=(a=@t =(id a)))
 ::  +reins-claude-models: fallback model list matching reins harness
-::  models.ts when an older harness omits models from agent meta
+::  models.ts when an inference-capable claude-code harness omits models
 ::
 ++  reins-claude-models
   ^-  (list [id=@t label=@t])
@@ -2686,16 +2685,6 @@
       ['claude-fable-5' 'Fable 5']
       ['claude-opus-4-8' 'Opus 4.8']
       ['claude-haiku-4-5' 'Haiku 4.5']
-  ==
-::  +reins-gemini-models: Antigravity models matching reins Models.kt
-::
-++  reins-gemini-models
-  ^-  (list [id=@t label=@t])
-  :~  ['gemini-4-neon-high' 'Gemini 4 Neon (high)']
-      ['gemini-4-neon-xhigh' 'Gemini 4 Neon (extra high)']
-      ['gemini-4-neon-medium' 'Gemini 4 Neon (medium)']
-      ['gemini-4-neon-low' 'Gemini 4 Neon (low)']
-      ['default' 'Antigravity default']
   ==
 ::  +reins-held-hosts: ships marked paused or draining in %reins
 ::
@@ -2722,7 +2711,7 @@
   ?:(&(!=('' sh) !=('' st) !=('active' st)) (~(put in acc) sh) acc)
 ::  +reins-candidate-hosts: ordered list of candidate host ships for a
 ::  reins call. A pinned host stands alone; blank ranks online active
-::  hosts from dispatch and devices while skipping held hosts.
+::  hosts from dispatch and devices while skipping held or offline hosts.
 ::
 ++  reins-candidate-hosts
   |=  [pinned=@t dispatch=json devices=json]
@@ -2740,16 +2729,13 @@
   =/  def-j=json  (gj (gj dispatch 'defaults') '')
   =/  def-h=@t  (trim-cord (gs def-j 'host'))
   =?  raw  !=('' def-h)  (snoc raw def-h)
-  =.  raw
-    %+  roll  (ga dispatch 'hermes')
-    |=  [h=json acc=_raw]
-    =/  sh=@t  (trim-cord (gs h 'ship'))
-    ?:(=('' sh) acc (snoc acc sh))
   =/  self-sh=@t  (trim-cord (gs (gj devices 'self') 'ship'))
   =?  raw  !=('' self-sh)  (snoc raw self-sh)
   =.  raw
     %+  roll  (ga devices 'devices')
     |=  [d=json acc=_raw]
+    ?:  =(b+| (gj d 'online'))  acc
+    ?:  =('down' (gs d 'harness'))  acc
     =/  sh=@t  (trim-cord (gs d 'ship'))
     ?:(=('' sh) acc (snoc acc sh))
   =/  st=[seen=(set @p) out=(list @p)]  [~ ~]
@@ -2779,7 +2765,9 @@
     [(~(put in seen.acc) id) [id out.acc]]
   (flop out.st)
 ::  +reins-agent-models: the models a chat-capable agent descriptor
-::  offers, from its meta JSON or built-in defaults
+::  offers. Requires the agent's meta features to advertise 'inference'
+::  so only drivers with real tool-free isolation are ever offered or
+::  started.
 ::
 ++  reins-agent-models
   |=  ag=json
@@ -2787,6 +2775,8 @@
   =/  aid=@t  (trim-cord (gs ag 'id'))
   ?.  (reins-chat-agent aid)  ~
   =/  meta=json  (fall (de:json:html (gs ag 'meta')) [%o ~])
+  =/  feats=(list @t)  (strings (ga meta 'features'))
+  ?.  (lien feats |=(f=@t =('inference' f)))  ~
   ?:  &(=('antigravity' aid) =(b+| (gj meta 'signedIn')))  ~
   =/  from-meta=(list [id=@t label=@t])
     %+  murn  (ga meta 'models')
@@ -2798,10 +2788,8 @@
     `[mid ?:(=('' lbl) mid lbl)]
   ?^  from-meta  from-meta
   ?:  =('claude-code' aid)  reins-claude-models
-  ?:  =('antigravity' aid)  reins-gemini-models
-  ?:  =('hermes' aid)       ~[['default' 'Hermes (default)']]
-  ~
-::  +reins-host-agents: chat-capable agents on one online host inventory
+  ~[['default' 'Default']]
+::  +reins-host-agents: inference-capable chat agents on one online host
 ::
 ++  reins-host-agents
   |=  inv=json
@@ -2817,12 +2805,27 @@
   =/  nm=@t  (trim-cord (gs ag 'name'))
   `[aid ?:(=('' nm) aid nm) ms]
 ::  +reins-has-agent: does this online inventory offer the named agent
+::  with inference support
 ::
 ++  reins-has-agent
   |=  [want=@ta inv=json]
   ^-  ?
   =/  ags  (reins-host-agents inv)
   (lien ags |=([id=@t *] =(`@t`want id)))
+::  +reins-host-has-account: does this inventory advertise the account
+::  for the given agent (or does it omit an accounts list)
+::
+++  reins-host-has-account
+  |=  [want=@ta acct=@t inv=json]
+  ^-  ?
+  ?:  =('' acct)  &
+  %+  lien  (ga inv 'agents')
+  |=  ag=json
+  ?.  =(`@t`want (trim-cord (gs ag 'id')))  |
+  =/  meta=json  (fall (de:json:html (gs ag 'meta')) [%o ~])
+  =/  accts=(list @t)  (strings (ga meta 'accounts'))
+  ?:  =(~ accts)  &
+  (lien accts |=(a=@t =(acct a)))
 ::  +reins-import-rows: deduplicated disabled catalog rows across one or
 ::  more host inventories, each id shaped as <agent>/<model>
 ::
@@ -2847,8 +2850,8 @@
   (flop out.st)
 ::  +reins-parse-upstream: split a catalog upstream id into a chat agent
 ::  and model. Accepts "<agent>/<model>", a bare chat agent id (model
-::  "default"), or a bare model id (agent %claude-code). Rejects any
-::  non-chat agent.
+::  "default"), or a bare claude model id ("default" or "claude-*").
+::  Rejects any non-chat agent or unrecognized bare name.
 ::
 ++  reins-parse-upstream
   |=  upstream=@t
@@ -2860,7 +2863,9 @@
   ?~  at
     ?:  &((reins-chat-agent clean) ((sane %ta) clean))
       `[`@ta`clean 'default']
-    `[%claude-code clean]
+    ?:  |(=('default' clean) =("claude-" (scag 7 tap)))
+      `[%claude-code clean]
+    ~
   =/  ag=@t  (crip (scag u.at tap))
   =/  mo=@t  (crip (slag +(u.at) tap))
   ?.  &((reins-chat-agent ag) ((sane %ta) ag) !=('' mo))  ~
@@ -2887,8 +2892,8 @@
   |=  [host=@p cmd=json]
   ^-  json
   (pairs:enjs:format ~[['host' s+(scot %p host)] ['command' cmd]])
-::  +reins-data-image: parse a data:image/<kind>;base64,<b64> URL for
-::  the four image types Reins accepts
+::  +reins-data-image: parse a data:image/<kind>[;params];base64,<b64>
+::  URL for the four image types Reins accepts
 ::
 ++  reins-data-image
   |=  url=@t
@@ -2898,7 +2903,9 @@
   =/  rest=tape  (slag 5 tap)
   =/  mark=(unit @ud)  (find ";base64," rest)
   ?~  mark  ~
-  =/  mime=@t  (crip (cass (scag u.mark rest)))
+  =/  head=tape  (scag u.mark rest)
+  =/  semi=(unit @ud)  (find ";" head)
+  =/  mime=@t  (crip (cass ?~(semi head (scag u.semi head))))
   =/  data=@t  (crip (slag (add u.mark 8) rest))
   ?:  =('' data)  ~
   ?.  ?|  =('image/jpeg' mime)
@@ -2908,6 +2915,58 @@
       ==
     ~
   `[mime data]
+::  +reins-req-why: refuse OpenAI chat request fields that a headless
+::  Reins turn cannot honor (tools, or non-data-URI image URLs)
+::
+++  reins-req-why
+  |=  jon=json
+  ^-  (unit @t)
+  ?.  ?=([%o *] jon)  ~
+  ?:  ?=(^ (ga jon 'tools'))
+    `'tools: not supported on a reins provider'
+  =/  msgs=(list json)  (ga jon 'messages')
+  |-  ^-  (unit @t)
+  ?~  msgs  ~
+  =/  c=json  (gj i.msgs 'content')
+  ?.  ?=([%a *] c)  $(msgs t.msgs)
+  =/  parts=(list json)  p.c
+  =/  bad=?
+    %+  lien  parts
+    |=  part=json
+    ?.  =('image_url' (gs part 'type'))  |
+    =/  iu=json  (gj part 'image_url')
+    =/  u=@t  ?:(?=([%s *] iu) p.iu (gs iu 'url'))
+    ?=(~ (reins-data-image u))
+  ?:  bad  `'images: only base64 data URIs (jpeg, png, webp, gif) are supported on a reins provider'
+  $(msgs t.msgs)
+::  +strip-reins-suggested: remove any tier or resolved model pointing
+::  at a reins catalog row before writing a remote customer's view
+::
+++  strip-reins-suggested
+  |=  [sug=json reins-models=(set @t)]
+  ^-  json
+  ?.  ?=([%o *] sug)  sug
+  ?:  =(~ reins-models)  sug
+  =/  rev=@ud  (gn sug 'rev')
+  =/  tj=json  (gj sug 'tiers')
+  =/  fj=json  (gj sug 'features')
+  =/  tiers=(map @t @t)
+    ?.  ?=([%o *] tj)  ~
+    %-  malt
+    %+  murn  ~(tap by p.tj)
+    |=  [k=@t v=json]
+    ?.  ?=([%s *] v)  ~
+    ?:  (~(has in reins-models) p.v)  ~
+    `[k p.v]
+  =/  feats=(map @t @t)
+    ?.  ?=([%o *] fj)  ~
+    %-  malt
+    %+  murn  ~(tap by p.fj)
+    |=  [k=@t v=json]
+    ?.  ?=([%s *] v)  ~
+    ?.  (~(has by tiers) p.v)  ~
+    `[k p.v]
+  (en-suggestion rev [tiers feats])
 ::  +reins-msg-parts: read text and data-URI images out of an OpenAI
 ::  message's content (string or array of parts)
 ::
