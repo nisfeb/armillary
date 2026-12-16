@@ -111,6 +111,7 @@
           [%fall %& [/ %'suggested.json'] [[/ %json] [%o ~]]]
           [%fall %& [/ %'vendor-suggested.json'] [[/ %json] [%o ~]]]
           [%fall %& [/ %'app-inference.json'] [[/ %json] [%o ~]]]
+          [%fall %& [/ %'reins-active.json'] [[/ %json] [%o ~]]]
           [%fall %& [/ %'brave.json'] [[/ %json] [%o ~]]]
           [%fall %& [/ %'searches.json'] [[/ %json] [%o ~]]]
           [%fall %& [/ %'vendor.json'] [[/ %json] vendor-starter]]
@@ -317,7 +318,8 @@
           (line '/sys/eyre/' 'bind /apps/armillary and answer requests, including the inference API')
           (line '/sys/iris/' 'talk to your model providers over HTTPS. Refuse this and no request can be answered')
           (line '/sys/behn/' 'give up on a provider that does not answer within two minutes')
-          (line '/sys/gall/' 'poke the vendor\'s inbox: open your account, mint keys, ask for a lease, buy credit. Refuse this and this ship cannot be a customer')
+          (line '/sys/gall/' 'poke the vendor\'s inbox and, if used, %reins on this ship. Refuse this and this ship cannot be a customer or use Reins models')
+          (line '/sys/scry/' 'scry this ship (used to check whether %reins is installed and read its hosts, models and session logs). Refuse this and Reins models cannot be discovered or used')
         ::  nothing pokes the registry since version 42, but the line stays:
         ::  a kernel migrating an older ship reads a grant of this road as
         ::  the owner's consent to armillary's groups (+migrate-approval),
@@ -401,6 +403,7 @@
   ?:  =('set-suggested' op)  (do-set-suggested jon)
   ?:  =('set-brave' op)      (do-set-brave jon)
   ?:  =('count-search' op)   (do-count-search jon)
+  ?:  =('reins-track' op)    (do-reins-track jon)
   (refuse op 'unknown op' '')
 ::  +refuse: a refusal that leaves the writer standing
 ::
@@ -742,13 +745,30 @@
   ?:  &(?=(~ old) (gte ~(wyt by pm) max-providers:arm))
     (refuse 'set-provider' 'providers: over 200' '')
   =/  incoming=json  (gj:arm jon 'provider')
-  =/  api=@t   (keep-secret incoming old 'api_key' api-key.p)
-  =/  prov=@t  (keep-secret incoming old 'provisioning_key' provisioning-key.p)
+  =/  api=@t   ?:(?=(%reins kind.p) '' (keep-secret incoming old 'api_key' api-key.p))
+  =/  prov=@t  ?:(?=(%reins kind.p) '' (keep-secret incoming old 'provisioning_key' provisioning-key.p))
   =/  row=provider:arm  p(api-key api, provisioning-key prov)
   =/  next=json  [%o (~(put by pm) id.p (en-provider-full:arm row))]
   ;<  ~  bind:m  (over:io (rf 0 / %'providers.json') [[/ %json] next])
+  ;<  cat=(list model-row:arm)  bind:m  (catalog-of 0)
+  ;<  ~  bind:m  (write-public-catalog cat)
   ;<  ~  bind:m  (note 'set-provider' & id.p '' --0)
   (pure:m &)
+::  +write-public-catalog: write catalog-public.json without any rows
+::  backed by a %reins provider, so remote customer ships never see or
+::  receive the owner's personal Reins models
+::
+++  write-public-catalog
+  |=  cat=(list model-row:arm)
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  pm=(map @t provider:arm)  bind:m  (providers-of 0)
+  =/  pub=(list model-row:arm)
+    %+  skim  cat
+    |=  r=model-row:arm
+    =/  p=(unit provider:arm)  (~(get by pm) provider.r)
+    ?~(p & !?=(%reins kind.u.p))
+  (over:io (rf 0 / %'catalog-public.json') [[/ %json] (public-catalog:arm pub)])
 ::  +do-drop-provider: the connection goes. Catalog rows on it stay
 ::  where they are and stop answering, since a request checks that the
 ::  row's provider still exists.
@@ -772,7 +792,7 @@
     ?:  =((lent kept) (lent cat))  (pure:(fiber:fiber:nexus ,~) ~)
     ;<  ~  bind:(fiber:fiber:nexus ,~)
       (over:io (rf 0 / %'catalog.json') [[/ %json] (en-catalog:arm kept)])
-    (over:io (rf 0 / %'catalog-public.json') [[/ %json] (public-catalog:arm kept)])
+    (write-public-catalog kept)
   ;<  ~  bind:m  (note 'drop-provider' & p.got '' --0)
   (pure:m &)
 ::  +do-set-catalog: the catalog replaced whole, and the public copy
@@ -786,8 +806,7 @@
   ?:  ?=(%| -.got)  (refuse 'set-catalog' p.got '')
   =/  cat=(list model-row:arm)  p.got
   ;<  ~  bind:m  (over:io (rf 0 / %'catalog.json') [[/ %json] (en-catalog:arm cat)])
-  ;<  ~  bind:m
-    (over:io (rf 0 / %'catalog-public.json') [[/ %json] (public-catalog:arm cat)])
+  ;<  ~  bind:m  (write-public-catalog cat)
   ;<  ~  bind:m  (note 'set-catalog' & '' '' --0)
   (pure:m &)
 ::  ==  plans
@@ -1570,7 +1589,19 @@
   ::  reads them on its next pass, and whether it may search through
   ::  this vendor: a search address with no Brave key behind it would
   ::  take an app's own search away for nothing
-  ;<  sug=json  bind:m  (read-json (rf 0 / %'suggested.json'))
+  ;<  sug0=json  bind:m  (read-json (rf 0 / %'suggested.json'))
+  ;<  our=@p  bind:m  get-our:io
+  ;<  sug=json  bind:m
+    ?:  =(who our)  (pure:(fiber:fiber:nexus ,json) sug0)
+    ;<  pm=(map @t provider:arm)  bind:(fiber:fiber:nexus ,json)  (providers-of 0)
+    ;<  cat=(list model-row:arm)  bind:(fiber:fiber:nexus ,json)  (catalog-of 0)
+    =/  reins-ms=(set @t)
+      %-  silt
+      %+  murn  cat
+      |=  r=model-row:arm
+      =/  p=(unit provider:arm)  (~(get by pm) provider.r)
+      ?:(&(?=(^ p) ?=(%reins kind.u.p)) `id.r ~)
+    (pure:(fiber:fiber:nexus ,json) (strip-reins-suggested:arm sug0 reins-ms))
   ;<  bj=json  bind:m  (read-json (rf 0 / %'brave.json'))
   ::  ninety days of the account's use, a row a day, for its Data view:
   ::  the ledger in the view is the newest fifty rows only
@@ -3657,6 +3688,7 @@
     (poke-writer 0 (pairs:enjs:format ~[['op' s+'expire-checkouts']]))
   ;<  ~  bind:m
     (poke-writer 0 (pairs:enjs:format ~[['op' s+'expire-tombstones']]))
+  ;<  ~  bind:m  (tick-reins now)
   (tick-compact ships)
 ::  +tick-leases: on the timer, a lease read under nine minutes ago is
 ::  left alone, so a pass right after a lease op does not call the
@@ -4346,7 +4378,7 @@
   ?:  &(=('GET' meth) ?=([%'armillary.css' ~] suffix))   (own (serve-file eyre-id %'armillary.css'))
   ?:  &(=('GET' meth) ?=([%'armillary.js' ~] suffix))    (own (serve-file eyre-id %'armillary.js'))
   ::  the inference API
-  ?:  &(=('GET' meth) ?=([%v1 %models ~] suffix))        (serve-models eyre-id)
+  ?:  &(=('GET' meth) ?=([%v1 %models ~] suffix))        (serve-models eyre-id act)
   ?:  &(=('POST' meth) ?=([%v1 %chat %completions ~] suffix))
     (serve-proxy eyre-id act jon size %chat)
   ?:  &(=('POST' meth) ?=([%v1 %embeddings ~] suffix))
@@ -4361,6 +4393,7 @@
   ?:  &(=('GET' meth) ?=([%api %settings ~] suffix))     (own (serve-settings eyre-id))
   ?:  &(=('PUT' meth) ?=([%api %settings ~] suffix))     (own (serve-set-settings eyre-id jon))
   ?:  &(=('GET' meth) ?=([%api %providers ~] suffix))    (own (serve-providers eyre-id))
+  ?:  &(=('GET' meth) ?=([%api %reins ~] suffix))        (own (serve-reins eyre-id))
   ?:  &(=('POST' meth) ?=([%api %providers ~] suffix))   (own (serve-add-provider eyre-id jon))
   ?:  &(=('PUT' meth) ?=([%api %providers @ ~] suffix))  (own (serve-put-provider eyre-id s2 jon))
   ?:  &(=('DELETE' meth) ?=([%api %providers @ ~] suffix))
@@ -4579,6 +4612,7 @@
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
   =/  p=(unit provider:arm)  (~(get by pm) `@t`id)
   ?~  p  (send-err eyre-id 404 'no such provider')
+  ?:  ?=(%reins kind.u.p)  (serve-test-reins eyre-id u.p jon)
   ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
   =/  mine=(list model-row:arm)
     (skim cat |=(r=model-row:arm &(enabled.r =(provider.r `@t`id))))
@@ -4632,6 +4666,7 @@
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
   =/  p=(unit provider:arm)  (~(get by pm) `@t`id)
   ?~  p  (send-err eyre-id 404 'no such provider')
+  ?:  ?=(%reins kind.u.p)  (serve-import-reins eyre-id u.p)
   ;<  sj=json  bind:m  (read-json (rf 1 / %'settings.json'))
   =/  pct=@ud  ?:(=(0 (gn:arm sj 'markup_pct')) 130 (gn:arm sj 'markup_pct'))
   ;<  res=[status=@ud body=@t]  bind:m
@@ -5506,13 +5541,20 @@
 ::  exists, in OpenAI's list shape
 ::
 ++  serve-models
-  |=  eyre-id=@ta
+  |=  [eyre-id=@ta act=actor]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
+  ;<  s=settings:arm  bind:m  (settings-of 1)
+  ;<  our=@p  bind:m  get-our:io
+  =/  may-reins=?  |(owner.act &(own-free.s =(ship.act our)))
   =/  live=(list model-row:arm)
-    (skim cat |=(r=model-row:arm (~(has by pm) provider.r)))
+    %+  skim  cat
+    |=  r=model-row:arm
+    =/  p=(unit provider:arm)  (~(get by pm) provider.r)
+    ?~  p  |
+    ?:(?=(%reins kind.u.p) may-reins &)
   (send-json eyre-id 200 (en-models-list:arm live))
 ::  +worst-chat: the most a chat call may cost at its row's prices: the
 ::  body at four bytes a token in, and max_tokens out (8192 unset)
@@ -5598,11 +5640,6 @@
   ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
   =/  row=(unit model-row:arm)  (find-model:arm cat want)
   ?~  row  (send-err eyre-id 404 'model: not offered')
-  =/  stt=?  ?=(%transcription kind)
-  ?:  &(stt !(is-transcription:arm u.row))
-    (send-err eyre-id 400 'model: not a transcription model')
-  ?:  &(!stt (is-transcription:arm u.row))
-    (send-err eyre-id 400 'model: a transcription model; send it to /v1/audio/transcriptions')
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
   =/  p=(unit provider:arm)  (~(get by pm) provider.u.row)
   ?~  p  (send-err eyre-id 404 'model: not offered')
@@ -5611,6 +5648,24 @@
   ::  the owner's own inference, on a key this ship's own account holds,
   ::  when own_free says so: no balance, no charge, no cost needed
   =/  free=?  &(own-free.s =(ship.act our))
+  ::  reins models run on this ship's personal harnesses and subscriptions:
+  ::  only this ship's own free calls may ever reach them. Checked before
+  ::  the transcription check so remote customers never learn a reins id.
+  ?:  &(?=(%reins kind.u.p) !free)
+    ?:  =(ship.act our)
+      (send-err eyre-id 403 'model: turn on own_free to use reins models')
+    (send-err eyre-id 404 'model: not offered')
+  =/  stt=?  ?=(%transcription kind)
+  ?:  &(stt !(is-transcription:arm u.row))
+    (send-err eyre-id 400 'model: not a transcription model')
+  ?:  &(!stt (is-transcription:arm u.row))
+    (send-err eyre-id 400 'model: a transcription model; send it to /v1/audio/transcriptions')
+  ?:  &(?=(%reins kind.u.p) ?=(%embeddings kind))
+    (send-err eyre-id 400 'model: embeddings are not supported on a reins provider')
+  ?:  &(?=(%reins kind.u.p) stt)
+    (send-err eyre-id 400 'model: transcription is not supported on a reins provider')
+  =/  reins-bad=(unit @t)  ?.(?=(%reins kind.u.p) ~ (reins-req-why:arm jon))
+  ?^  reins-bad  (send-err eyre-id 400 u.reins-bad)
   ::  a transcription is charged at the cost OpenRouter reports, since
   ::  its price may be per second or per token. ponytail: OpenRouter
   ::  only for a paid call; another provider reports no cost, and needs
@@ -5653,6 +5708,8 @@
   ?:  ?=(%| -.hold)  (send-err eyre-id code.p.hold why.p.hold)
   =/  held=@t  p.hold
   ;<  res=[status=@ud body=@t]  bind:m
+    ?:  ?=(%reins kind.u.p)
+      (reins-call u.p id.u.row upstream.u.row body ~m10)
     ?^  parts
       (post-form (join-url base-url.u.p leaf) api-key.u.p type.u.parts body.u.parts ~m10)
     (post-json (join-url base-url.u.p leaf) api-key.u.p body ~m10)
@@ -5741,13 +5798,18 @@
   ;<  sug=json  bind:m  (read-json (rf 1 / %'suggested.json'))
   =/  model=@t  (gs:arm (gj:arm sug 'tiers') 'decision')
   ?:  =('' model)  (send-err eyre-id 404 'decisions: not offered')
-  ?.  =(model (gs:arm jon 'model'))
-    (send-err eyre-id 404 (rap 3 'model: decisions are offered on ' model ' only' ~))
   ;<  s=settings:arm  bind:m  (settings-of 1)
+  ;<  our=@p  bind:m  get-our:io
+  =/  free=?  &(own-free.s =(ship.act our))
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
   ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
   =/  row=(unit model-row:arm)  (find-model:arm cat model)
   =/  chat=(unit provider:arm)  ?~(row ~ (~(get by pm) provider.u.row))
+  ::  never leak a private reins decision tier id to remote customers
+  ?:  &(?=(^ chat) ?=(%reins kind.u.chat) !free !=(ship.act our))
+    (send-err eyre-id 404 'decisions: not offered')
+  ?.  =(model (gs:arm jon 'model'))
+    (send-err eyre-id 404 (rap 3 'model: decisions are offered on ' model ' only' ~))
   =/  routers=(list provider:arm)
     (skim ~(val by pm) |=(p=provider:arm ?=(%openrouter kind.p)))
   =/  lp=(unit provider:arm)  (~(get by pm) lease-provider.s)
@@ -5756,8 +5818,6 @@
     ?:  &(?=(^ lp) ?=(%openrouter kind.u.lp))  lp
     ?~(routers ~ `i.routers)
   ?~  p  (send-err eyre-id 404 'decisions: not offered')
-  ;<  our=@p  bind:m  get-our:io
-  =/  free=?  &(own-free.s =(ship.act our))
   ;<  a=(unit account:arm)  bind:m  (live-account-at 1 ship.act)
   ?~  a  (send-err eyre-id 403 'forbidden')
   ?:  &(?=(^ row) ?=(^ chat))
@@ -5807,6 +5867,11 @@
   |=  [eyre-id=@ta who=@p markup=@ud free=? row=model-row:arm p=provider:arm jon=json]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
+  ;<  our=@p  bind:m  get-our:io
+  ?:  &(?=(%reins kind.p) !free)
+    ?:  =(who our)
+      (send-err eyre-id 403 'model: turn on own_free to use reins models')
+    (send-err eyre-id 404 'model: not offered')
   =/  router=?  ?=(%openrouter kind.p)
   =/  ask=json  (decision-chat:arm upstream.row jon router)
   =/  size=@ud  (met 3 (en:json:html ask))
@@ -5817,6 +5882,8 @@
   ::  ten minutes, the proxy's own wait: a local model on modest
   ::  hardware is the reason a chat model decides at all
   ;<  res=[status=@ud body=@t]  bind:m
+    ?:  ?=(%reins kind.p)
+      (reins-call p id.row upstream.row ask ~m10)
     (post-json (join-url base-url.p '/chat/completions') api-key.p ask ~m10)
   =/  answers=(unit json)
     ?.  (two-xx status.res)  ~
@@ -6379,10 +6446,17 @@
     |=  [k=held-key:arm best=_i.held]
     ?:((gth made.k made.best) k best)
   =/  base=@t  (rap 3 (public-url-of doc) '/apps/armillary/v1' ~)
-  ;<  cat=(unit json)  bind:m  (vendor-catalog 1)
-  ::  a transcription model is no chat model, so a client is not
-  ::  offered it as one
-  =/  models=(list @t)
+  ;<  models=(list @t)  bind:m
+    ?:  free
+      ;<  own-cat=(list model-row:arm)  bind:(fiber:fiber:nexus ,(list @t))  (catalog-of 1)
+      ;<  pm=(map @t provider:arm)  bind:(fiber:fiber:nexus ,(list @t))  (providers-of 1)
+      %-  pure:(fiber:fiber:nexus ,(list @t))
+      %+  murn  own-cat
+      |=  r=model-row:arm
+      ?:  |(!enabled.r (is-transcription:arm r) !(~(has by pm) provider.r))  ~
+      `id.r
+    ;<  cat=(unit json)  bind:(fiber:fiber:nexus ,(list @t))  (vendor-catalog 1)
+    %-  pure:(fiber:fiber:nexus ,(list @t))
     ?.  ?=([~ %a *] cat)  ~
     %+  murn  p.u.cat
     |=  j=json
@@ -7336,4 +7410,562 @@
         ['x-content-type-options' 'nosniff']
     ==
   (send-simple:srv eyre-id [[200 heads] `q.u.got])
+::  ==  reins: local %reins agent on this ship
+::
+::  +err-json: an OpenAI-shaped JSON error body as a cord
+::
+++  err-json
+  |=  msg=@t
+  ^-  @t
+  %-  en:json:html
+  (pairs:enjs:format ~[['error' (pairs:enjs:format ~[['message' s+msg]])]])
+::  +scry-soft: typed scry through /sys/scry/main.sig with a 30s timeout.
+::  Sets the timer before sending the dart, matches vetoes and packs on
+::  its own wire, and answers ~ on a veto, pack error or timeout.
+::
+++  scry-soft
+  |=  [mark=@tas pax=path]
+  =/  m  (fiber:fiber:nexus ,(unit vase))
+  ^-  form:m
+  ;<  now=@da  bind:m  get-time:io
+  ;<  sw=wire  bind:m  (nonce:io /scry-req)
+  ;<  tw=wire  bind:m  (nonce:io /scry)
+  ;<  ~  bind:m  (set-timer:io tw (add now ~s30))
+  ;<  ~  bind:m
+    %-  send-dart:io
+    [%node sw [%& %& /sys/scry %'main.sig'] %poke [[/ %scry-request] [mark pax]]]
+  ;<  got=(unit vase)  bind:m
+    =/  n  (fiber:fiber:nexus ,(unit vase))
+    ^-  form:n
+    |=  input:fiber:nexus
+    :+  ~  q.state
+    ?+  in  [%skip ~]
+        ~  [%wait ~]
+        [~ %veto %node * * *]
+      ?.(=(sw wire.dart.u.in) [%skip ~] [%done ~])
+        [~ %pack * *]
+      ?.  =(sw wire.u.in)  [%skip ~]
+      ?^(err.u.in [%done ~] [%wait ~])
+        [~ %poke * *]
+      ?:  &(=([/ mark] p.sage.u.in) =(/sys/scry path.q.from.u.in))
+        [%done `q.sage.u.in]
+      ?.  =([/ %timer-wake] p.sage.u.in)  [%skip ~]
+      ?.  =(tw (fall (mole |.(!<(path q.sage.u.in))) /))  [%skip ~]
+      [%done ~]
+    ==
+  ;<  ~  bind:m  (cancel-timer:io tw)
+  (pure:m got)
+++  scry-loob
+  |=  pax=path
+  =/  m  (fiber:fiber:nexus ,(unit ?))
+  ^-  form:m
+  ;<  v=(unit vase)  bind:m  (scry-soft %loob pax)
+  (pure:m ?~(v ~ `(fall (mole |.(!<(? u.v))) |)))
+++  scry-json
+  |=  pax=path
+  =/  m  (fiber:fiber:nexus ,(each json @t))
+  ^-  form:m
+  ;<  v=(unit vase)  bind:m  (scry-soft %json pax)
+  ?~  v  (pure:m [%| 'no answer: the scry road is refused or %reins did not reply'])
+  =/  j=(unit json)  (mole |.(!<(json u.v)))
+  ?~  j  (pure:m [%| 'the answer is not JSON'])
+  ?~  u.j  (pure:m [%| 'a null answer from %reins'])
+  (pure:m [%& u.j])
+::  +reins-live: whether %reins is running on this ship, or ~ when the
+::  /sys/scry/ road is refused
+::
+++  reins-live
+  =/  m  (fiber:fiber:nexus ,(unit ?))
+  ^-  form:m
+  (scry-loob /gu/reins/$)
+::  +gall-poke-wait: poke a local gall agent and wait up to 30s for its
+::  poke-ack. Answers ~ on ack, or a short error message on nack, veto
+::  or timeout.
+::
+++  gall-poke-wait
+  |=  [our=@p agent=@tas mark=@tas noun=*]
+  =/  m  (fiber:fiber:nexus ,(unit @t))
+  ^-  form:m
+  ;<  now=@da  bind:m  get-time:io
+  ;<  w=wire  bind:m  (nonce:io /reins-poke)
+  ;<  tw=wire  bind:m  (nonce:io /reins-timer)
+  ;<  ~  bind:m
+    %-  send-dart:io
+    [%node w &+&+[/sys/gall %'main.sig'] %poke [[/ %gall-poke] [[our agent] [mark noun]]]]
+  ;<  ~  bind:m  (set-timer:io tw (add now ~s30))
+  ;<  err=(unit @t)  bind:m
+    |=  input:fiber:nexus
+    :+  ~  q.state
+    ?+  in  [%skip ~]
+        ~  [%wait ~]
+        [~ %veto %node * * *]
+      ?.(=(w wire.dart.u.in) [%skip ~] [%done `'the /sys/gall/ road is refused'])
+        [~ %pack * *]
+      ?.  =(w wire.u.in)  [%skip ~]
+      ?~(err.u.in [%wait ~] [%done `(crash-head u.err.u.in)])
+        [~ %poke * *]
+      ?:  =([/ %timer-wake] p.sage.u.in)
+        ?.(=(tw !<(path q.sage.u.in)) [%skip ~] [%done `(cat 3 'no answer from %' agent)])
+      ?.  =([/ %poke-ack] p.sage.u.in)  [%skip ~]
+      =/  [aw=wire e=(unit tang)]  !<([wire (unit tang)] q.sage.u.in)
+      ?.  =(w aw)  [%skip ~]
+      [%done ?~(e ~ `(crash-head u.e))]
+    ==
+  ;<  ~  bind:m  (cancel-timer:io tw)
+  (pure:m err)
+::  +reins-poke: poke local %reins with %json (builtin /mar/clay/base/json)
+::
+++  reins-poke
+  |=  [our=@p host=@p cmd=json]
+  =/  m  (fiber:fiber:nexus ,(unit @t))
+  ^-  form:m
+  (gall-poke-wait our %reins %json (reins-do-json:arm host cmd))
+::  +do-reins-track: writer op that atomically reserves, updates or drops
+::  an ephemeral Reins session slot in /reins-active.json. Weighing the
+::  cap here (the same pattern +do-hold uses) eliminates check-then-act
+::  races under a burst: a fifth concurrent call gets a 'refused' entry.
+::
+++  do-reins-track
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  =/  got  (de-op-reins-track:arm jon)
+  ?:  ?=(%| -.got)  (refuse 'reins-track' p.got '')
+  ;<  cur=json  bind:m  (read-json (rf 0 / %'reins-active.json'))
+  =/  mp=(map @t json)  ?:(?=([%o *] cur) p.cur ~)
+  ;<  now=@da  bind:m  get-time:io
+  ?:  drop.p.got
+    ;<  ~  bind:m  (over:io (rf 0 / %'reins-active.json') [[/ %json] [%o (~(del by mp) key.p.got)]])
+    (pure:m |)
+  ::  updating an existing reservation (e.g. stamping host after resolve)
+  ::  never re-checks the cap
+  =/  existing=(unit json)  (~(get by mp) key.p.got)
+  ?:  &(?=(^ existing) =('' (gs:arm u.existing 'refused')))
+    =/  row=json  (pairs:enjs:format ~[['host' s+host.p.got] ['at' (en-time:arm now)]])
+    ;<  ~  bind:m  (over:io (rf 0 / %'reins-active.json') [[/ %json] [%o (~(put by mp) key.p.got row)]])
+    (pure:m |)
+  =/  live=@ud
+    %-  lent
+    %+  skim  ~(tap by mp)
+    |=  [* v=json]
+    ?.  =('' (gs:arm v 'refused'))  |
+    =/  at=(unit @da)  (gt:arm v 'at')
+    ?~(at | (lte now (add u.at ~m12)))
+  =/  row=json
+    ?:  (gte live max-reins-concurrent:arm)
+      (pairs:enjs:format ~[['refused' s+'reins: too many concurrent calls; try again']])
+    (pairs:enjs:format ~[['host' s+host.p.got] ['at' (en-time:arm now)]])
+  ;<  ~  bind:m  (over:io (rf 0 / %'reins-active.json') [[/ %json] [%o (~(put by mp) key.p.got row)]])
+  (pure:m |)
+::  +reins-claim: reserve one slot in /reins-active.json through the
+::  writer and read the verdict back (mirroring +hold-call / +await-hold)
+::
+++  reins-claim
+  |=  key=@t
+  =/  m  (fiber:fiber:nexus ,(each ~ [code=@ud why=@t]))
+  ^-  form:m
+  ;<  ~  bind:m
+    %+  poke-writer  1
+    (pairs:enjs:format ~[['op' s+'reins-track'] ['key' s+key] ['host' s+'']])
+  (await-reins-claim key 50)
+++  await-reins-claim
+  |=  [key=@t left=@ud]
+  =/  m  (fiber:fiber:nexus ,(each ~ [code=@ud why=@t]))
+  ^-  form:m
+  ;<  aj=json  bind:m  (read-json (rf 1 / %'reins-active.json'))
+  =/  got=json  (gj:arm aj key)
+  ?.  ?=([%o *] got)
+    ?:  =(0 left)
+      ;<  ~  bind:m  (reins-untrack 1 key)
+      (pure:m [%| 503 'busy: try again'])
+    ;<  ~  bind:m  (nap (div ~s1 10))
+    (await-reins-claim key (dec left))
+  =/  why=@t  (gs:arm got 'refused')
+  ?:  =('' why)  (pure:m [%& ~])
+  ;<  ~  bind:m  (reins-untrack 1 key)
+  (pure:m [%| 429 why])
+++  reins-untrack
+  |=  [up=@ud key=@t]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  %+  poke-writer  up
+  (pairs:enjs:format ~[['op' s+'reins-track'] ['key' s+key] ['drop' b+&]])
+::  +reins-teardown: end and forget an ephemeral session so %reins stays
+::  tidy, retrying forget once after 3s if the session is still winding
+::  down. Drops the tracking row when forget succeeds or %reins reports
+::  the session is already gone; keeps it on transient failure for tick.
+::
+++  reins-teardown
+  |=  [up=@ud our=@p host=@p key=@uv]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  sid-j=json  (reins-sid-json:arm our key)
+  ;<  *  bind:m
+    (reins-poke our host (pairs:enjs:format ~[['action' s+'end-session'] ['sid' sid-j]]))
+  ;<  ~  bind:m  (nap ~s2)
+  ;<  e1=(unit @t)  bind:m
+    (reins-poke our host (pairs:enjs:format ~[['action' s+'forget-session'] ['sid' sid-j]]))
+  =/  gone1=?  |(?=(~ e1) (reins-gone-err:arm u.e1))
+  ;<  done=?  bind:m
+    =/  p  (fiber:fiber:nexus ,?)
+    ?:  gone1  (pure:p &)
+    ;<  ~  bind:p  (nap ~s3)
+    ;<  e2=(unit @t)  bind:p
+      (reins-poke our host (pairs:enjs:format ~[['action' s+'forget-session'] ['sid' sid-j]]))
+    (pure:p |(?=(~ e2) (reins-gone-err:arm u.e2)))
+  ?.  done  (pure:m ~)
+  (reins-untrack up (scot %uv key))
+::  +tick-reins: reap at most three stale ephemeral Reins sessions per
+::  pass (older than twelve minutes), with one quick end+forget attempt
+::  each so the shared tick fiber stays responsive. Drops rows that are
+::  already gone (%no-such-session) or older than one hour so no row can
+::  stick forever and starve the per-pass budget.
+::
+++  tick-reins
+  |=  now=@da
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  cur=json  bind:m  (read-json (rf 0 / %'reins-active.json'))
+  ?.  ?=([%o *] cur)  (pure:m ~)
+  =/  rows=(list [k=@t v=json])  ~(tap by p.cur)
+  ?~  rows  (pure:m ~)
+  ;<  our=@p  bind:m  get-our:io
+  =/  todo=(list [k=@t v=json])  rows
+  =/  left=@ud  3
+  |-  ^-  form:m
+  ?:  |(?=(~ todo) =(0 left))  (pure:m ~)
+  =/  at=(unit @da)  (gt:arm v.i.todo 'at')
+  =/  hp=(unit @p)   (slaw %p (gs:arm v.i.todo 'host'))
+  =/  kp=(unit @uv)  (slaw %uv k.i.todo)
+  ::  drop orphaned refused markers or unparseable rows right away
+  ?.  &(?=(^ at) =('' (gs:arm v.i.todo 'refused')))
+    ;<  ~  bind:m  (reins-untrack 0 k.i.todo)
+    $(todo t.todo)
+  ?.  (gth now (add u.at ~m12))
+    $(todo t.todo)
+  =/  expired=?  (gth now (add u.at ~h1))
+  ;<  ~  bind:m
+    ?.  &(?=(^ hp) ?=(^ kp))
+      (reins-untrack 0 k.i.todo)
+    =/  sid-j=json  (reins-sid-json:arm our u.kp)
+    ;<  *  bind:(fiber:fiber:nexus ,~)
+      (reins-poke our u.hp (pairs:enjs:format ~[['action' s+'end-session'] ['sid' sid-j]]))
+    ;<  ~  bind:(fiber:fiber:nexus ,~)  (nap ~s1)
+    ;<  ef=(unit @t)  bind:(fiber:fiber:nexus ,~)
+      (reins-poke our u.hp (pairs:enjs:format ~[['action' s+'forget-session'] ['sid' sid-j]]))
+    ?:  |(expired ?=(~ ef) (reins-gone-err:arm u.ef))
+      (reins-untrack 0 k.i.todo)
+    (pure:(fiber:fiber:nexus ,~) ~)
+  $(todo t.todo, left (dec left))
+::  +reins-discover: probe %reins and read every active candidate host's
+::  inventory. Returns availability, a human note when none is usable,
+::  each online host's inventory, and dispatch accounts.
+::
++$  reins-info
+  $:  avail=?
+      note=@t
+      hosts=(list [ship=@p inv=json])
+      accounts=(list @t)
+  ==
+++  reins-discover
+  |=  pinned=@t
+  =/  m  (fiber:fiber:nexus ,reins-info)
+  ^-  form:m
+  ;<  live=(unit ?)  bind:m  reins-live
+  ?~  live  (pure:m [| 'the /sys/scry/ road is refused' ~ ~])
+  ?.  u.live  (pure:m [| '%reins is not installed on this ship' ~ ~])
+  ;<  disp=(each json @t)  bind:m  (scry-json /gx/reins/dispatch/json)
+  ;<  devs=(each json @t)  bind:m  (scry-json /gx/reins/devices/json)
+  =/  dj=json  ?:(?=(%& -.disp) p.disp [%o ~])
+  =/  dv=json  ?:(?=(%& -.devs) p.devs [%o ~])
+  =/  accts=(list @t)  (reins-accounts:arm dj)
+  =/  cands=(list @p)  (reins-candidate-hosts:arm pinned dj dv)
+  ?~  cands
+    (pure:m [& 'no online %reins host available' ~ accts])
+  ;<  got=(list [ship=@p inv=json])  bind:m
+    =/  n  (fiber:fiber:nexus ,(list [ship=@p inv=json]))
+    =/  xs=(list @p)  cands
+    =|  out=(list [ship=@p inv=json])
+    |-  ^-  form:n
+    ?~  xs  (pure:n (flop out))
+    ;<  inv=(each json @t)  bind:n  (scry-json /gx/reins/inventory/(scot %p i.xs)/json)
+    ?.  ?=(%& -.inv)  $(xs t.xs)
+    ?.  =('up' (gs:arm p.inv 'harness'))  $(xs t.xs)
+    $(xs t.xs, out [[i.xs p.inv] out])
+  =/  note=@t
+    ?~  got  'no online %reins host with a running harness'
+    ''
+  (pure:m [& note got accts])
+::  +reins-resolve: pick the best online host offering the named
+::  inference-capable agent (and the pinned account, when set)
+::
+++  reins-resolve
+  |=  [pinned=@t agent=@ta acct=@t]
+  =/  m  (fiber:fiber:nexus ,(each @p @t))
+  ^-  form:m
+  ;<  info=reins-info  bind:m  (reins-discover pinned)
+  ?.  avail.info  (pure:m [%| note.info])
+  =/  xs=(list [ship=@p inv=json])  hosts.info
+  |-  ^-  form:m
+  ?~  xs
+    ?:  =('' note.info)
+      (pure:m [%| (rap 3 'no online %reins host offers inference-capable ' `@t`agent ~)])
+    (pure:m [%| note.info])
+  ?:  ?&  (reins-has-agent:arm agent inv.i.xs)
+          (reins-host-has-account:arm agent acct inv.i.xs)
+      ==
+    (pure:m [%& ship.i.xs])
+  $(xs t.xs)
+::  +reins-call: run one OpenAI chat completion through %reins in
+::  tool-free headless mode and return [status body] in the same shape
+::  +post-json uses: 200 with OpenAI chat.completion JSON, 0 on timeout,
+::  or 4xx/502 with an OpenAI error JSON body.
+::
+++  reins-call
+  |=  [p=provider:arm model-id=@t upstream=@t jon=json dur=@dr]
+  =/  m  (fiber:fiber:nexus ,[status=@ud body=@t])
+  ^-  form:m
+  =/  parsed=(unit [agent=@ta model=@t])  (reins-parse-upstream:arm upstream)
+  ?~  parsed
+    (pure:m [400 (err-json 'model: not a chat-capable reins agent')])
+  =/  agent=@ta  agent.u.parsed
+  =/  model=@t   model.u.parsed
+  ::  atomically claim a concurrency slot through the writer before
+  ::  running discovery scries, so bursts cannot race past the cap
+  ;<  eny=@uvJ  bind:m  get-entropy:io
+  =/  raw-k=@  (end [3 8] eny)
+  =/  key=@uv  ?:(=(0 raw-k) 0v1 `@uv`raw-k)
+  =/  key-t=@t  (scot %uv key)
+  ;<  claimed=(each ~ [code=@ud why=@t])  bind:m  (reins-claim key-t)
+  ?:  ?=(%| -.claimed)
+    (pure:m [code.p.claimed (err-json why.p.claimed)])
+  ;<  tgt=(each @p @t)  bind:m  (reins-resolve host.p agent account.p)
+  ?:  ?=(%| -.tgt)
+    ;<  ~  bind:m  (reins-untrack 1 key-t)
+    (pure:m [502 (err-json (cat 3 'reins: ' p.tgt))])
+  =/  host=@p  p.tgt
+  ;<  t0=@da  bind:m  get-time:io
+  ;<  our=@p  bind:m  get-our:io
+  =/  sid-j=json  (reins-sid-json:arm our key)
+  =/  opts=@t  (reins-start-opts:arm model account.p)
+  ;<  ~  bind:m
+    %+  poke-writer  1
+    (pairs:enjs:format ~[['op' s+'reins-track'] ['key' s+key-t] ['host' s+(scot %p host)]])
+  =/  start-cmd=json
+    %-  pairs:enjs:format
+    :~  ['action' s+'start-session']
+        ['sid' sid-j]
+        ['agentId' s+`@t`agent]
+        ['cwd' s+'']
+        ['opts' s+opts]
+    ==
+  ;<  e1=(unit @t)  bind:m  (reins-poke our host start-cmd)
+  ?^  e1
+    ;<  ~  bind:m  (reins-teardown 1 our host key)
+    (pure:m [502 (err-json (cat 3 'reins start-session failed: ' u.e1))])
+  =/  pr=[text=@t images=(list [mime=@t data=@t])]  (reins-chat-prompt:arm jon)
+  =/  turn-pairs=(list [@t json])
+    :~  ['action' s+'send-turn']
+        ['sid' sid-j]
+        ['text' s+text.pr]
+    ==
+  =?  turn-pairs  ?=(^ images.pr)
+    %+  snoc  turn-pairs
+    :-  'images'
+    :-  %a
+    %+  turn  images.pr
+    |=  [mime=@t data=@t]
+    (pairs:enjs:format ~[['mime' s+mime] ['data' s+data]])
+  ;<  e2=(unit @t)  bind:m  (reins-poke our host (pairs:enjs:format turn-pairs))
+  ?^  e2
+    ;<  ~  bind:m  (reins-teardown 1 our host key)
+    (pure:m [502 (err-json (cat 3 'reins send-turn failed: ' u.e2))])
+  =/  deadline=@da  (add t0 (max ~s30 dur))
+  =/  seq=@ud  0
+  =/  txt=@t  ''
+  =/  work=?  |
+  =/  in-t=@ud  0
+  =/  out-t=@ud  0
+  ;<  res=[txt=@t in=@ud out=@ud err=(unit @t) timed=?]  bind:m
+    =/  n  (fiber:fiber:nexus ,[txt=@t in=@ud out=@ud err=(unit @t) timed=?])
+    |-  ^-  form:n
+    ;<  now=@da  bind:n  get-time:io
+    ?:  (gte now deadline)
+      (pure:n [txt in-t out-t ~ &])
+    ;<  ~  bind:n  (nap ~s2)
+    ;<  lg=(each json @t)  bind:n
+      (scry-json /gx/reins/session/(scot %p our)/(scot %uv key)/log/(scot %ud seq)/json)
+    ?.  ?=(%& -.lg)  $
+    =/  f  (reins-fold-log:arm p.lg seq txt work in-t out-t)
+    ;<  ~  bind:n
+      =/  pf  (fiber:fiber:nexus ,~)
+      =/  ps=(list @t)  perm-ids.f
+      |-  ^-  form:pf
+      ?~  ps  (pure:pf ~)
+      =/  deny-cmd=json
+        %-  pairs:enjs:format
+        :~  ['action' s+'answer-permission']
+            ['sid' sid-j]
+            ['reqId' s+i.ps]
+            ['verdict' s+'deny']
+        ==
+      ;<  *  bind:pf  (reins-poke our host deny-cmd)
+      $(ps t.ps)
+    ?^  failed.f  (pure:n [text.f in.f out.f failed.f |])
+    ?:  done.f    (pure:n [text.f in.f out.f ~ |])
+    $(seq next-seq.f, txt text.f, work saw-work.f, in-t in.f, out-t out.f)
+  ;<  ~  bind:m  (reins-teardown 1 our host key)
+  ?:  timed.res  (pure:m [0 ''])
+  ?^  err.res  (pure:m [502 (err-json (cat 3 'reins: ' u.err.res))])
+  ?:  =('' (trim-cord:arm txt.res))
+    (pure:m [502 (err-json 'reins returned an empty answer')])
+  ;<  t1=@da  bind:m  get-time:io
+  =/  rid=@t  (cat 3 'reins-' (scot %uv key))
+  (pure:m [200 (reins-wrap-chat-resp:arm rid model-id (unix-secs:arm t1) txt.res in.res out.res)])
+::  +serve-reins: GET /api/reins. Reports whether %reins is installed on
+::  this ship, its online hosts, chat agents, discovered models and
+::  dispatch accounts.
+::
+++  serve-reins
+  |=  eyre-id=@ta
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  info=reins-info  bind:m  (reins-discover '')
+  =/  host-rows=(list json)
+    %+  turn  hosts.info
+    |=  [sh=@p inv=json]
+    ^-  json
+    =/  ags=(list json)
+      %+  turn  (reins-host-agents:arm inv)
+      |=  [aid=@t aname=@t ms=(list [id=@t label=@t])]
+      ^-  json
+      %-  pairs:enjs:format
+      :~  ['id' s+aid]
+          ['name' s+aname]
+          :-  'models'
+          :-  %a
+          %+  turn  ms
+          |=  [mid=@t lbl=@t]
+          (pairs:enjs:format ~[['id' s+mid] ['label' s+lbl]])
+      ==
+    %-  pairs:enjs:format
+    :~  ['ship' s+(scot %p sh)]
+        ['harness' s+(gs:arm inv 'harness')]
+        ['agents' a+ags]
+    ==
+  ::  deduplicated model summary across every online host
+  =/  mod-st=[seen=(set @t) out=(list json)]  [~ ~]
+  =.  mod-st
+    %+  roll  hosts.info
+    |=  [[* inv=json] acc=_mod-st]
+    ^-  _mod-st
+    %+  roll  (reins-host-agents:arm inv)
+    |=  [[aid=@t aname=@t ms=(list [id=@t label=@t])] a2=_acc]
+    ^-  _mod-st
+    %+  roll  ms
+    |=  [[mid=@t lbl=@t] a3=_a2]
+    ^-  _mod-st
+    =/  full=@t  (rap 3 aid '/' mid ~)
+    ?:  (~(has in seen.a3) full)  a3
+    =/  row=json
+      %-  pairs:enjs:format
+      :~  ['id' s+full]
+          ['agent' s+aid]
+          ['model' s+mid]
+          ['label' s+(rap 3 aname ': ' lbl ~)]
+      ==
+    [(~(put in seen.a3) full) [row out.a3]]
+  %^  send-json  eyre-id  200
+  %-  pairs:enjs:format
+  :~  ['available' b+avail.info]
+      ['note' s+note.info]
+      ['hosts' a+host-rows]
+      ['models' a+(flop out.mod-st)]
+      ['accounts' a+(turn accounts.info |=(a=@t `json`s+a))]
+  ==
+::  +serve-import-reins: import chat-capable models from %reins on this
+::  ship into the catalog as disabled rows
+::
+++  serve-import-reins
+  |=  [eyre-id=@ta p=provider:arm]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  info=reins-info  bind:m  (reins-discover host.p)
+  ?.  avail.info  (send-err eyre-id 502 note.info)
+  =/  invs=(list json)  (turn hosts.info |=([* inv=json] inv))
+  =/  fresh=(list model-row:arm)  (reins-import-rows:arm id.p invs)
+  ?~  fresh
+    =/  why=@t  ?:(=('' note.info) 'no online %reins host with chat agents found' note.info)
+    (send-err eyre-id 502 why)
+  ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
+  =/  merged=(list model-row:arm)  (merge-import:arm cat fresh)
+  =/  added=@ud  (sub (lent merged) (lent cat))
+  =/  op=json
+    (pairs:enjs:format ~[['op' s+'set-catalog'] ['catalog' (en-catalog:arm merged)]])
+  ;<  ~  bind:m  (poke-writer 1 op)
+  %^  send-json  eyre-id  200
+  %-  pairs:enjs:format
+  :~  ['added' (numb:enjs:format added)]
+      ['zdr' (numb:enjs:format 0)]
+      ['transcription' (numb:enjs:format 0)]
+  ==
+::  +serve-test-reins: test a %reins provider. With no model switched on
+::  yet, lists what %reins offers; with a model named or switched on,
+::  runs a tiny completion through %reins.
+::
+++  serve-test-reins
+  |=  [eyre-id=@ta p=provider:arm jon=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
+  =/  mine=(list model-row:arm)
+    (skim cat |=(r=model-row:arm &(enabled.r =(provider.r id.p))))
+  =/  model=@t  ?~(mine (gs:arm jon 'model') upstream.i.mine)
+  ?:  =('' model)
+    ;<  info=reins-info  bind:m  (reins-discover host.p)
+    ?.  avail.info
+      %^  send-json  eyre-id  200
+      (pairs:enjs:format ~[['status' (numb:enjs:format 502)] ['model' s+''] ['text' s+note.info]])
+    =/  invs=(list json)  (turn hosts.info |=([* inv=json] inv))
+    =/  listed=@ud  (lent (reins-import-rows:arm id.p invs))
+    ?:  =(0 listed)
+      =/  why=@t  ?:(=('' note.info) 'no online %reins host with chat agents found' note.info)
+      %^  send-json  eyre-id  200
+      (pairs:enjs:format ~[['status' (numb:enjs:format 502)] ['model' s+''] ['text' s+why]])
+    =/  hs=@ud  (lent hosts.info)
+    %^  send-json  eyre-id  200
+    %-  pairs:enjs:format
+    :~  ['status' (numb:enjs:format 200)]
+        ['model' s+'']
+        :-  'text'
+        :-  %s
+        %:  rap  3
+          'lists '  (crip (a-co:co listed))  ' models across '
+          (crip (a-co:co hs))  ?:(=(1 hs) ' host' ' hosts')
+          '; import them, then switch one on to test a call'
+          ~
+        ==
+    ==
+  =/  body=json
+    %-  pairs:enjs:format
+    :~  ['model' s+model]
+        :-  'messages'
+        :-  %a
+        :~  (pairs:enjs:format ~[['role' s+'user'] ['content' s+'Say ok.']])
+        ==
+        ['max_tokens' (numb:enjs:format 5)]
+    ==
+  ;<  res=[status=@ud body=@t]  bind:m  (reins-call p model model body ~m2)
+  =/  answer=json  (fall (de:json:html body.res) ~)
+  =/  choices=(list json)  (ga:arm answer 'choices')
+  =/  text=@t
+    ?^  choices  (gs:arm (gj:arm i.choices 'message') 'content')
+    ?:  =(0 status.res)  'no answer within two minutes'
+    (read-error:arm body.res)
+  %^  send-json  eyre-id  200
+  %-  pairs:enjs:format
+  :~  ['status' (numb:enjs:format status.res)]
+      ['model' s+?:(=('' (gs:arm answer 'model')) model (gs:arm answer 'model'))]
+      ['text' s+text]
+  ==
 --
