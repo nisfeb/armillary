@@ -2922,7 +2922,7 @@
   |=  jon=json
   ^-  (unit @t)
   ?.  ?=([%o *] jon)  ~
-  ?:  ?=(^ (ga jon 'tools'))
+  ?:  |(?=(^ (ga jon 'tools')) ?=(^ (ga jon 'functions')))
     `'tools: not supported on a reins provider'
   =/  msgs=(list json)  (ga jon 'messages')
   |-  ^-  (unit @t)
@@ -3123,7 +3123,16 @@
   ?:  =('' key)  [%| 'key: required']
   =/  drp=?  (gb jon 'drop')
   ?:  drp  [%& [key '' &]]
-  =/  host=@t  (gs jon 'host')
-  ?:  =('' host)  [%| 'host: required']
-  [%& [key host |]]
+  [%& [key (gs jon 'host') |]]
+::  +reins-gone-err: whether a %reins forget-session nack means the
+::  session does not exist there (so keeping the tracking row would
+::  retry forever)
+::
+++  reins-gone-err
+  |=  err=@t
+  ^-  ?
+  =/  low=tape  (cass (trip err))
+  ?|  ?=(^ (find "no-such-session" low))
+      ?=(^ (find "no agent reins" low))
+  ==
 --

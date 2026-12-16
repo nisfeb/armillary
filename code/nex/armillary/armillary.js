@@ -1235,6 +1235,8 @@
   var myBrave = { key_set: false, searches: {} };   // the vendor's Brave settings, without the key
   var myRouter = false;                              // an OpenRouter provider is set up, for the decision tier
   var myReins = { available: false, note: '', hosts: [], models: [], accounts: [] };
+  var myReinsProvs = [];
+  var myReinsCat = null;
   var watchSaid = { text: '', cls: '' };    // the line the Balance card shows
   var render = {
     esc: esc, dollars: dollars, micro: micro, margin: margin,
@@ -1554,20 +1556,21 @@
       p = api('/account').then(function (d) {
         return api('/plans').catch(function () { return []; }).then(function (pl) {
           myPlans = pl || [];
-          draw(myAccount(d, myPlans, myReins, [], null));
+          draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
           payWatch();   // a checkout opened before a reload is still watched
           // populate Reins status asynchronously so Account never waits on /reins
+          var prevKey = JSON.stringify([myReins, myReinsProvs, myReinsCat]);
           Promise.all([
             api('/reins').catch(function () { return myReins; }),
-            api('/providers').catch(function () { return []; }),
-            api('/catalog').catch(function () { return null; }),
+            api('/providers').catch(function () { return myReinsProvs; }),
+            api('/catalog').catch(function () { return myReinsCat; }),
           ]).then(function (xs) {
-            var rn = xs[0] || myReins;
-            var pv = xs[1] || [];
-            var ct = xs[2];
-            myReins = rn;
-            if (rn.available && !typing() && !dirty) {
-              draw(myAccount(d, myPlans, rn, pv, ct));
+            myReins = xs[0] || myReins;
+            myReinsProvs = xs[1] || [];
+            myReinsCat = xs[2];
+            var nextKey = JSON.stringify([myReins, myReinsProvs, myReinsCat]);
+            if (prevKey !== nextKey && !typing() && !dirty) {
+              draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
             }
           });
         });
@@ -1644,6 +1647,17 @@
   }
   // a write answers before the writer applies, so the refetch waits
   function later() { setTimeout(refresh, 400); }
+  // poll a check until an asynchronous writer op has landed (up to ~3s)
+  function waitUntil(check, tries) {
+    var left = tries === undefined ? 12 : tries;
+    return Promise.resolve().then(check).then(function (val) {
+      if (val) return val;
+      if (left <= 0) return null;
+      return new Promise(function (res) { setTimeout(res, 250); }).then(function () {
+        return waitUntil(check, left - 1);
+      });
+    });
+  }
 
   function providerForm() {
     function val(id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; }
@@ -1956,7 +1970,13 @@
         }
         var ensure = existing
           ? Promise.resolve()
-          : post('/providers', { id: pid, name: 'Reins', kind: 'reins' });
+          : post('/providers', { id: pid, name: 'Reins', kind: 'reins' }).then(function () {
+            return waitUntil(function () {
+              return api('/providers').then(function (ps) {
+                return (ps || []).some(function (x) { return x.id === pid; });
+              }).catch(function () { return false; });
+            });
+          });
         return ensure.then(function () {
           say('importing models from Reins');
           return post('/providers/' + seg(pid) + '/import').then(function (r) {
@@ -1981,8 +2001,8 @@
           }
         }
         return Promise.all([
-          api('/providers').catch(function () { return []; }),
-          api('/catalog').catch(function () { return []; }),
+          api('/providers'),
+          api('/catalog'),
         ]).then(function (xs) {
           var provs = xs[0] || [];
           var catBefore = xs[1] || [];
@@ -2004,30 +2024,56 @@
           });
           var ensure = existing
             ? Promise.resolve()
-            : post('/providers', { id: pid, name: 'Reins', kind: 'reins' });
+            : post('/providers', { id: pid, name: 'Reins', kind: 'reins' }).then(function () {
+              return waitUntil(function () {
+                return api('/providers').then(function (ps) {
+                  return (ps || []).some(function (x) { return x.id === pid; });
+                }).catch(function () { return false; });
+              });
+            });
           return ensure.then(function () {
             say('importing models from Reins');
             return post('/providers/' + seg(pid) + '/import');
-          }).then(function () {
-            return api('/catalog').then(function (cat) {
-              var rows = cat || [];
-              var changed = false;
-              var enabledIds = [];
-              rows.forEach(function (r) {
-                if (r.provider === pid) {
-                  // enable newly imported rows, or all rows if none were enabled yet;
-                  // leave rows the owner already switched off alone
-                  if (!r.enabled && (!beforeIds[r.id] || !hadEnabled)) {
-                    r.enabled = true;
-                    changed = true;
-                  }
-                  if (r.enabled) enabledIds.push(r.id);
-                }
+          }).then(function (imp) {
+            var expectNew = (imp && imp.added) || 0;
+            return waitUntil(function () {
+              return api('/catalog').then(function (cat) {
+                var rows = cat || [];
+                var count = rows.filter(function (r) { return r.provider === pid; }).length;
+                if (expectNew > 0 && count < Object.keys(beforeIds).length + expectNew) return null;
+                return rows;
               });
-              if (!enabledIds.length) throw new Error('no Reins models available to enable');
-              var saveCat = changed ? post('/catalog', rows, 'PUT') : Promise.resolve();
-              return saveCat.then(function () { return enabledIds; });
+            }).then(function (rows) {
+              return rows || api('/catalog');
             });
+          }).then(function (cat) {
+            var rows = cat || [];
+            var changed = false;
+            var enabledIds = [];
+            rows.forEach(function (r) {
+              if (r.provider === pid) {
+                // enable newly imported rows, or all rows if none were enabled yet;
+                // leave rows the owner already switched off alone
+                if (!r.enabled && (!beforeIds[r.id] || !hadEnabled)) {
+                  r.enabled = true;
+                  changed = true;
+                }
+                if (r.enabled) enabledIds.push(r.id);
+              }
+            });
+            if (!enabledIds.length) throw new Error('no Reins models available to enable');
+            var saveCat = changed
+              ? post('/catalog', rows, 'PUT').then(function () {
+                return waitUntil(function () {
+                  return api('/catalog').then(function (c2) {
+                    var on = {};
+                    (c2 || []).forEach(function (x) { if (x.enabled) on[x.id] = true; });
+                    return enabledIds.every(function (id) { return on[id]; });
+                  }).catch(function () { return false; });
+                });
+              })
+              : Promise.resolve();
+            return saveCat.then(function () { return enabledIds; });
           });
         }).then(function (enabledIds) {
           return api('/suggested').catch(function () { return { tiers: {}, features: {} }; }).then(function (sg) {

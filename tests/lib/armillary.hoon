@@ -1526,6 +1526,7 @@
     (jo '{"response_format":{"type":"json_object"},"messages":[{"role":"user","content":[{"type":"text","text":"Describe"},{"type":"image_url","image_url":{"url":"data:image/png;charset=utf-8;base64,AAAA"}}]},{"role":"assistant","content":"Sure"},{"role":"user","content":"Go"}]}')
   =/  multi  (reins-chat-prompt:arm multi-j)
   =/  with-tools  (jo '{"tools":[{"type":"function","function":{"name":"f"}}],"messages":[{"role":"user","content":"Hi"}]}')
+  =/  with-funcs  (jo '{"functions":[{"name":"f"}],"messages":[{"role":"user","content":"Hi"}]}')
   =/  with-url-img  (jo '{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}')
   ;:  weld
     (expect !>(?=(^ (find "Be brief." (trip text.one)))))
@@ -1538,7 +1539,11 @@
     (expect-eq !>([mime='image/png' data='AAAA']) !>((snag 0 images.multi)))
     (expect-eq !>(`(unit @t)`~) !>((reins-req-why:arm multi-j)))
     (expect-eq !>(`(unit @t)``'tools: not supported on a reins provider') !>((reins-req-why:arm with-tools)))
+    (expect-eq !>(`(unit @t)``'tools: not supported on a reins provider') !>((reins-req-why:arm with-funcs)))
     (expect !>(?=(^ (reins-req-why:arm with-url-img))))
+    (expect !>((reins-gone-err:arm '%no-such-session')))
+    (expect !>((reins-gone-err:arm 'no agent reins running here')))
+    (expect !>(!(reins-gone-err:arm '%session-live')))
   ==
 ++  test-reins-fold-and-wrap
   =/  p1=json
