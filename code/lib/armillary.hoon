@@ -388,10 +388,12 @@
 +$  provider
   $:  id=@t
       name=@t
-      kind=?(%openai-compatible %openrouter)
+      kind=?(%openai-compatible %openrouter %reins)
       base-url=@t
       api-key=@t
       provisioning-key=@t
+      host=@t
+      account=@t
   ==
 ::  +de-provider: one provider row from the page, or the field that
 ::  failed. A blank api_key or provisioning_key means keep whatever is
@@ -404,43 +406,62 @@
   =/  id=@t  (gs jon 'id')
   ?:  |(=('' id) (gth (met 3 id) max-id))  [%| 'id: 1 to 64 bytes']
   =/  kind=@t  (gs jon 'kind')
-  ?.  |(=('openai-compatible' kind) =('openrouter' kind))
-    [%| 'kind: openai-compatible or openrouter']
+  ?.  |(=('openai-compatible' kind) =('openrouter' kind) =('reins' kind))
+    [%| 'kind: openai-compatible, openrouter or reins']
+  =/  akind=?(%openai-compatible %openrouter %reins)
+    ?:  =('openrouter' kind)  %openrouter
+    ?:  =('reins' kind)  %reins
+    %openai-compatible
   =/  base=@t  (gs jon 'base_url')
-  ?:  |(=('' base) (gth (met 3 base) max-url))  [%| 'base_url: 1 to 500 bytes']
+  ?:  ?:  ?=(%reins akind)
+        (gth (met 3 base) max-url)
+      |(=('' base) (gth (met 3 base) max-url))
+    [%| ?:(?=(%reins akind) 'base_url: at most 500 bytes' 'base_url: 1 to 500 bytes')]
   =/  name=@t  ?:(=('' (gs jon 'name')) id (gs jon 'name'))
   ?:  (gth (met 3 name) max-id)  [%| 'name: 1 to 64 bytes']
-  =/  akind=?(%openai-compatible %openrouter)
-    ?:(=('openrouter' kind) %openrouter %openai-compatible)
-  [%& [id name akind base (gs jon 'api_key') (gs jon 'provisioning_key')]]
+  =/  host=@t  ?.(?=(%reins akind) '' (trim-cord (gs jon 'host')))
+  ?:  &(?=(%reins akind) !=('' host) ?=(~ (slaw %p host)))
+    [%| 'host: a ship name such as ~zod, or blank']
+  =/  acct=@t  ?.(?=(%reins akind) '' (trim-cord (gs jon 'account')))
+  ?:  &(?=(%reins akind) (gth (met 3 acct) max-id))
+    [%| 'account: at most 64 bytes']
+  =/  akey=@t  ?:(?=(%reins akind) '' (gs jon 'api_key'))
+  =/  pkey=@t  ?:(?=(%reins akind) '' (gs jon 'provisioning_key'))
+  [%& [id name akind base akey pkey host acct]]
 ::  +en-provider-full: the stored shape, the secrets inside. This never
 ::  leaves the ship.
 ::
 ++  en-provider-full
   |=  p=provider
   ^-  json
-  %-  pairs:enjs:format
-  :~  ['id' s+id.p]
-      ['name' s+name.p]
-      ['kind' s+`@t`kind.p]
-      ['base_url' s+base-url.p]
-      ['api_key' s+api-key.p]
-      ['provisioning_key' s+provisioning-key.p]
-  ==
+  =/  rows=(list [@t json])
+    :~  ['id' s+id.p]
+        ['name' s+name.p]
+        ['kind' s+`@t`kind.p]
+        ['base_url' s+base-url.p]
+        ['api_key' s+api-key.p]
+        ['provisioning_key' s+provisioning-key.p]
+    ==
+  =?  rows  ?=(%reins kind.p)
+    (weld rows `(list [@t json])`~[['host' s+host.p] ['account' s+account.p]])
+  (pairs:enjs:format rows)
 ::  +en-provider-masked: the same row as a read route answers it: every
 ::  field, both secrets masked
 ::
 ++  en-provider-masked
   |=  p=provider
   ^-  json
-  %-  pairs:enjs:format
-  :~  ['id' s+id.p]
-      ['name' s+name.p]
-      ['kind' s+`@t`kind.p]
-      ['base_url' s+base-url.p]
-      ['api_key' s+(mask api-key.p)]
-      ['provisioning_key' s+(mask provisioning-key.p)]
-  ==
+  =/  rows=(list [@t json])
+    :~  ['id' s+id.p]
+        ['name' s+name.p]
+        ['kind' s+`@t`kind.p]
+        ['base_url' s+base-url.p]
+        ['api_key' s+(mask api-key.p)]
+        ['provisioning_key' s+(mask provisioning-key.p)]
+    ==
+  =?  rows  ?=(%reins kind.p)
+    (weld rows `(list [@t json])`~[['host' s+host.p] ['account' s+account.p]])
+  (pairs:enjs:format rows)
 ::  +de-provider-stored: a stored provider row back to its shape
 ::
 ++  de-provider-stored
@@ -2607,4 +2628,443 @@
       ['why' s+why]
       ['at' (en-time at)]
   ==
+::  ==  reins, a provider backed by %reins on this ship
+::
+::  +trim-cord: strip leading and trailing ASCII whitespace
+::
+++  trim-cord
+  |=  t=@t
+  ^-  @t
+  =/  ws  |=(c=@ |(=(' ' c) =('\09' c) =('\0a' c) =('\0d' c)))
+  =/  tap=tape  (trip t)
+  =.  tap
+    |-  ^-  tape
+    ?~  tap  ~
+    ?.  (ws i.tap)  tap
+    $(tap t.tap)
+  =.  tap  (flop tap)
+  =.  tap
+    |-  ^-  tape
+    ?~  tap  ~
+    ?.  (ws i.tap)  tap
+    $(tap t.tap)
+  (crip (flop tap))
+::  +join-cords: join non-empty cords with a separator
+::
+++  join-cords
+  |=  [sep=@t xs=(list @t)]
+  ^-  @t
+  =/  kept=(list @t)  (skip xs |=(x=@t =('' x)))
+  ?~  kept  ''
+  %+  roll  `(list @t)`t.kept
+  |=  [x=@t acc=_i.kept]
+  (rap 3 acc sep x ~)
+::  +reins-chat-agents: only chat-capable drivers are ever offered as
+::  models. Maintenance agents (reclaim, drain-scan, harness-config),
+::  shell, echo and new-project are never listed or started.
+::
+++  reins-chat-agents
+  ^-  (list @t)
+  ~['claude-code' 'antigravity' 'hermes']
+++  reins-chat-agent
+  |=  id=@t
+  ^-  ?
+  (lien reins-chat-agents |=(a=@t =(id a)))
+::  +reins-claude-models: fallback model list matching reins harness
+::  models.ts when an older harness omits models from agent meta
+::
+++  reins-claude-models
+  ^-  (list [id=@t label=@t])
+  :~  ['default' 'Default (latest)']
+      ['claude-fable-5-2' 'Fable 5.2']
+      ['claude-opus-5-5' 'Opus 5.5']
+      ['claude-fable-5-1' 'Fable 5.1']
+      ['claude-sonnet-5-5' 'Sonnet 5.5']
+      ['claude-haiku-5-5' 'Haiku 5.5']
+      ['claude-opus-5' 'Opus 5']
+      ['claude-sonnet-5' 'Sonnet 5']
+      ['claude-fable-5' 'Fable 5']
+      ['claude-opus-4-8' 'Opus 4.8']
+      ['claude-haiku-4-5' 'Haiku 4.5']
+  ==
+::  +reins-gemini-models: Antigravity models matching reins Models.kt
+::
+++  reins-gemini-models
+  ^-  (list [id=@t label=@t])
+  :~  ['gemini-4-neon-high' 'Gemini 4 Neon (high)']
+      ['gemini-4-neon-xhigh' 'Gemini 4 Neon (extra high)']
+      ['gemini-4-neon-medium' 'Gemini 4 Neon (medium)']
+      ['gemini-4-neon-low' 'Gemini 4 Neon (low)']
+      ['default' 'Antigravity default']
+  ==
+::  +reins-held-hosts: ships marked paused or draining in %reins
+::
+++  reins-held-hosts
+  |=  [dispatch=json devices=json]
+  ^-  (set @t)
+  =|  held=(set @t)
+  =.  held
+    %+  roll  (ga dispatch 'projects')
+    |=  [pr=json acc=_held]
+    %+  roll  (ga pr 'held')
+    |=  [h=json s=_acc]
+    =/  sh=@t  (trim-cord (gs h 'ship'))
+    ?:(=('' sh) s (~(put in s) sh))
+  =/  self-j=json  (gj devices 'self')
+  =/  self-sh=@t  (trim-cord (gs self-j 'ship'))
+  =/  self-st=@t  (trim-cord (gs self-j 'state'))
+  =?  held  &(!=('' self-sh) !=('' self-st) !=('active' self-st))
+    (~(put in held) self-sh)
+  %+  roll  (ga devices 'devices')
+  |=  [d=json acc=_held]
+  =/  sh=@t  (trim-cord (gs d 'ship'))
+  =/  st=@t  (trim-cord (gs d 'state'))
+  ?:(&(!=('' sh) !=('' st) !=('active' st)) (~(put in acc) sh) acc)
+::  +reins-candidate-hosts: ordered list of candidate host ships for a
+::  reins call. A pinned host stands alone; blank ranks online active
+::  hosts from dispatch and devices while skipping held hosts.
+::
+++  reins-candidate-hosts
+  |=  [pinned=@t dispatch=json devices=json]
+  ^-  (list @p)
+  ?.  =('' pinned)
+    =/  p=(unit @p)  (slaw %p pinned)
+    ?~(p ~ ~[u.p])
+  =/  held=(set @t)  (reins-held-hosts dispatch devices)
+  =|  raw=(list @t)
+  =.  raw
+    %+  roll  (ga dispatch 'machines')
+    |=  [m=json acc=_raw]
+    =/  sh=@t  (trim-cord (gs m 'ship'))
+    ?:(=('' sh) acc (snoc acc sh))
+  =/  def-j=json  (gj (gj dispatch 'defaults') '')
+  =/  def-h=@t  (trim-cord (gs def-j 'host'))
+  =?  raw  !=('' def-h)  (snoc raw def-h)
+  =.  raw
+    %+  roll  (ga dispatch 'hermes')
+    |=  [h=json acc=_raw]
+    =/  sh=@t  (trim-cord (gs h 'ship'))
+    ?:(=('' sh) acc (snoc acc sh))
+  =/  self-sh=@t  (trim-cord (gs (gj devices 'self') 'ship'))
+  =?  raw  !=('' self-sh)  (snoc raw self-sh)
+  =.  raw
+    %+  roll  (ga devices 'devices')
+    |=  [d=json acc=_raw]
+    =/  sh=@t  (trim-cord (gs d 'ship'))
+    ?:(=('' sh) acc (snoc acc sh))
+  =/  st=[seen=(set @p) out=(list @p)]  [~ ~]
+  =.  st
+    %+  roll  raw
+    |=  [sh=@t acc=_st]
+    ^-  _st
+    ?:  (~(has in held) sh)  acc
+    =/  p=(unit @p)  (slaw %p sh)
+    ?~  p  acc
+    ?:  (~(has in seen.acc) u.p)  acc
+    [(~(put in seen.acc) u.p) [u.p out.acc]]
+  (flop out.st)
+::  +reins-accounts: deduplicated account names reported by dispatch
+::
+++  reins-accounts
+  |=  dispatch=json
+  ^-  (list @t)
+  =/  st=[seen=(set @t) out=(list @t)]  [~ ~]
+  =.  st
+    %+  roll  (ga dispatch 'accounts')
+    |=  [a=json acc=_st]
+    ^-  _st
+    =/  id0=@t  (trim-cord (gs a 'id'))
+    =/  id=@t   ?:(=('' id0) (trim-cord (gs a 'account')) id0)
+    ?:  |(=('' id) (~(has in seen.acc) id))  acc
+    [(~(put in seen.acc) id) [id out.acc]]
+  (flop out.st)
+::  +reins-agent-models: the models a chat-capable agent descriptor
+::  offers, from its meta JSON or built-in defaults
+::
+++  reins-agent-models
+  |=  ag=json
+  ^-  (list [id=@t label=@t])
+  =/  aid=@t  (trim-cord (gs ag 'id'))
+  ?.  (reins-chat-agent aid)  ~
+  =/  meta=json  (fall (de:json:html (gs ag 'meta')) [%o ~])
+  ?:  &(=('antigravity' aid) =(b+| (gj meta 'signedIn')))  ~
+  =/  from-meta=(list [id=@t label=@t])
+    %+  murn  (ga meta 'models')
+    |=  m=json
+    ^-  (unit [id=@t label=@t])
+    =/  mid=@t  (trim-cord (gs m 'id'))
+    ?:  =('' mid)  ~
+    =/  lbl=@t  (trim-cord (gs m 'label'))
+    `[mid ?:(=('' lbl) mid lbl)]
+  ?^  from-meta  from-meta
+  ?:  =('claude-code' aid)  reins-claude-models
+  ?:  =('antigravity' aid)  reins-gemini-models
+  ?:  =('hermes' aid)       ~[['default' 'Hermes (default)']]
+  ~
+::  +reins-host-agents: chat-capable agents on one online host inventory
+::
+++  reins-host-agents
+  |=  inv=json
+  ^-  (list [id=@t name=@t models=(list [id=@t label=@t])])
+  ?.  =('up' (gs inv 'harness'))  ~
+  %+  murn  (ga inv 'agents')
+  |=  ag=json
+  ^-  (unit [id=@t name=@t models=(list [id=@t label=@t])])
+  =/  aid=@t  (trim-cord (gs ag 'id'))
+  ?.  (reins-chat-agent aid)  ~
+  =/  ms=(list [id=@t label=@t])  (reins-agent-models ag)
+  ?~  ms  ~
+  =/  nm=@t  (trim-cord (gs ag 'name'))
+  `[aid ?:(=('' nm) aid nm) ms]
+::  +reins-has-agent: does this online inventory offer the named agent
+::
+++  reins-has-agent
+  |=  [want=@ta inv=json]
+  ^-  ?
+  =/  ags  (reins-host-agents inv)
+  (lien ags |=([id=@t *] =(`@t`want id)))
+::  +reins-import-rows: deduplicated disabled catalog rows across one or
+::  more host inventories, each id shaped as <agent>/<model>
+::
+++  reins-import-rows
+  |=  [provider=@t invs=(list json)]
+  ^-  (list model-row)
+  =/  st=[seen=(set @t) out=(list model-row)]  [~ ~]
+  =.  st
+    %+  roll  invs
+    |=  [inv=json acc=_st]
+    ^-  _st
+    %+  roll  (reins-host-agents inv)
+    |=  [[aid=@t * ms=(list [id=@t label=@t])] a2=_acc]
+    ^-  _st
+    %+  roll  ms
+    |=  [[mid=@t *] a3=_a2]
+    ^-  _st
+    =/  full=@t  (rap 3 aid '/' mid ~)
+    ?:  |((gth (met 3 full) max-model-id) (~(has in seen.a3) full))  a3
+    :-  (~(put in seen.a3) full)
+    [[full provider full 0 0 0 0 | ~] out.a3]
+  (flop out.st)
+::  +reins-parse-upstream: split a catalog upstream id into a chat agent
+::  and model. Accepts "<agent>/<model>", a bare chat agent id (model
+::  "default"), or a bare model id (agent %claude-code). Rejects any
+::  non-chat agent.
+::
+++  reins-parse-upstream
+  |=  upstream=@t
+  ^-  (unit [agent=@ta model=@t])
+  =/  clean=@t  (trim-cord upstream)
+  ?:  =('' clean)  ~
+  =/  tap=tape  (trip clean)
+  =/  at=(unit @ud)  (find "/" tap)
+  ?~  at
+    ?:  &((reins-chat-agent clean) ((sane %ta) clean))
+      `[`@ta`clean 'default']
+    `[%claude-code clean]
+  =/  ag=@t  (crip (scag u.at tap))
+  =/  mo=@t  (crip (slag +(u.at) tap))
+  ?.  &((reins-chat-agent ag) ((sane %ta) ag) !=('' mo))  ~
+  `[`@ta`ag mo]
+::  +reins-start-opts: opts JSON cord for start-session. Always sets
+::  inference:true, review:true and permissionMode:"default" so Reins
+::  strips tools, MCP servers and grants.
+::
+++  reins-start-opts
+  |=  [model=@t account=@t]
+  ^-  @t
+  =/  ps=(list [@t json])
+    ~[['inference' b+&] ['review' b+&] ['permissionMode' s+'default']]
+  =?  ps  &(!=('' model) !=('default' model))
+    (snoc ps `[@t json]`['model' s+model])
+  =?  ps  !=('' account)
+    (snoc ps `[@t json]`['account' s+account])
+  (en:json:html (pairs:enjs:format ps))
+++  reins-sid-json
+  |=  [our=@p key=@uv]
+  ^-  json
+  (pairs:enjs:format ~[['controller' s+(scot %p our)] ['key' s+(scot %uv key)]])
+++  reins-do-json
+  |=  [host=@p cmd=json]
+  ^-  json
+  (pairs:enjs:format ~[['host' s+(scot %p host)] ['command' cmd]])
+::  +reins-data-image: parse a data:image/<kind>;base64,<b64> URL for
+::  the four image types Reins accepts
+::
+++  reins-data-image
+  |=  url=@t
+  ^-  (unit [mime=@t data=@t])
+  =/  tap=tape  (trip url)
+  ?.  =("data:" (scag 5 tap))  ~
+  =/  rest=tape  (slag 5 tap)
+  =/  mark=(unit @ud)  (find ";base64," rest)
+  ?~  mark  ~
+  =/  mime=@t  (crip (cass (scag u.mark rest)))
+  =/  data=@t  (crip (slag (add u.mark 8) rest))
+  ?:  =('' data)  ~
+  ?.  ?|  =('image/jpeg' mime)
+          =('image/png' mime)
+          =('image/webp' mime)
+          =('image/gif' mime)
+      ==
+    ~
+  `[mime data]
+::  +reins-msg-parts: read text and data-URI images out of an OpenAI
+::  message's content (string or array of parts)
+::
+++  reins-msg-parts
+  |=  content=json
+  ^-  [text=@t images=(list [mime=@t data=@t])]
+  ?:  ?=([%s *] content)  [p.content ~]
+  ?.  ?=([%a *] content)  ['' ~]
+  =/  st=[txts=(list @t) imgs=(list [mime=@t data=@t])]  [~ ~]
+  =.  st
+    %+  roll  p.content
+    |=  [part=json acc=_st]
+    ^-  _st
+    =/  typ=@t  (gs part 'type')
+    ?:  =('text' typ)
+      =/  tx=@t  (gs part 'text')
+      ?:(=('' tx) acc acc(txts [tx txts.acc]))
+    ?.  =('image_url' typ)  acc
+    =/  iu=json  (gj part 'image_url')
+    =/  u=@t  ?:(?=([%s *] iu) p.iu (gs iu 'url'))
+    =/  im=(unit [mime=@t data=@t])  (reins-data-image u)
+    ?~(im acc acc(imgs [u.im imgs.acc]))
+  [(join-cords '\0a' (flop txts.st)) (flop imgs.st)]
+::  +reins-chat-prompt: convert an OpenAI /v1/chat/completions request
+::  into a single headless Reins turn prompt plus any inline images
+::
+++  reins-chat-prompt
+  |=  jon=json
+  ^-  [text=@t images=(list [mime=@t data=@t])]
+  =/  msgs=(list json)  (ga jon 'messages')
+  =/  st=[sys=(list @t) turns=(list [role=@t text=@t]) imgs=(list [mime=@t data=@t])]
+    [~ ~ ~]
+  =.  st
+    %+  roll  msgs
+    |=  [m=json acc=_st]
+    ^-  _st
+    =/  role=@t  (gs m 'role')
+    =/  got=[text=@t images=(list [mime=@t data=@t])]
+      (reins-msg-parts (gj m 'content'))
+    =.  imgs.acc  (weld imgs.acc images.got)
+    ?:  |(=('system' role) =('developer' role))
+      ?:(=('' text.got) acc acc(sys [text.got sys.acc]))
+    ?:  =('' text.got)  acc
+    acc(turns [[role text.got] turns.acc])
+  =/  sys-t=@t  (join-cords '\0a\0a' (flop sys.st))
+  =/  turns=(list [role=@t text=@t])  (flop turns.st)
+  =/  body=@t
+    ?:  &(?=([* ~] turns) =('user' role.i.turns))
+      text.i.turns
+    %+  join-cords  '\0a\0a'
+    %+  turn  turns
+    |=  [role=@t tx=@t]
+    ^-  @t
+    =/  who=@t
+      ?:  =('user' role)       'User'
+      ?:  =('assistant' role)  'Assistant'
+      ?:  =('tool' role)       'Tool'
+      role
+    (rap 3 who ': ' tx ~)
+  =/  rf=json  (gj jon 'response_format')
+  =/  rft=@t   (gs rf 'type')
+  =/  need-json=?  |(=('json_object' rft) =('json_schema' rft))
+  =/  guard=@t
+    ?:  need-json
+      '[Headless single-turn mode: answer directly with the requested output only. Do not call tools or read or write files. Respond with valid JSON only.]'
+    '[Headless single-turn mode: answer directly with the requested output only. Do not call tools or read or write files.]'
+  =/  parts=(list @t)
+    (skip `(list @t)`~[sys-t guard body] |=(t=@t =('' t)))
+  [(join-cords '\0a\0a' parts) imgs.st]
+::  +reins-fold-log: fold a /gx/reins/session/<our>/<key>/log/<seq>/json
+::  page into accumulated text, token counts, terminal flags and any
+::  permission requests to deny
+::
+++  reins-fold-log
+  |=  [log=json cur-seq=@ud cur-text=@t cur-work=? cur-in=@ud cur-out=@ud]
+  ^-  [next-seq=@ud text=@t done=? failed=(unit @t) saw-work=? perm-ids=(list @t) in=@ud out=@ud]
+  =/  rows=(list json)  ?:(?=([%a *] log) p.log ~)
+  =/  st=[nseq=@ud txt=@t done=? fail=(unit @t) work=? perms=(list @t) in=@ud out=@ud]
+    [cur-seq cur-text | ~ cur-work ~ cur-in cur-out]
+  =.  st
+    %+  roll  rows
+    |=  [row=json acc=_st]
+    ^-  _st
+    =/  sq=@ud  (gn row 'seq')
+    ?:  (lth sq nseq.acc)  acc
+    =.  nseq.acc  +(sq)
+    =/  ev=json  (gj row 'event')
+    =/  typ=@t  (gs ev 'type')
+    ?:  =('permission-request' typ)
+      =/  rid=@t  (gs ev 'reqId')
+      ?:(=('' rid) acc acc(perms [rid perms.acc]))
+    ?:  =('status' typ)
+      =/  s=@t  (gs ev 'status')
+      =/  det=@t  (gs ev 'detail')
+      ?:  =('done' s)  acc(done &)
+      ?:  |(=('failed' s) =('killed' s) =('orphaned' s) =('unreachable' s))
+        acc(fail `?:(=('' det) s det))
+      ?:  &(=('running' s) |(=('turn failed:' (end [3 12] det)) =('logged-out:' (end [3 11] det))))
+        acc(fail `det)
+      acc
+    ?.  =('output' typ)  acc
+    =/  inner=(unit json)  (de:json:html (gs ev 'content'))
+    ?~  inner  acc
+    ?.  ?=([%o *] u.inner)  acc
+    =/  o=json  u.inner
+    ?:  =('override-cap' (gs o 'action'))
+      =/  nt=@t  (gs o 'note')
+      acc(fail `?:(=('' nt) 'reins cost cap refused turn' nt))
+    =/  chunk=@t  (gs o 'text')
+    ?.  =('' chunk)
+      =/  sep=@t  ?:(=('' txt.acc) '' '\0a\0a')
+      acc(txt (rap 3 txt.acc sep chunk ~), work &)
+    =/  trn=@t  (gs o 'turn')
+    ?:  =('working' trn)  acc(work &)
+    ?:  &(=('idle' trn) |(work.acc !=('' txt.acc) (gth in.acc 0) (gth out.acc 0)))
+      acc(done &)
+    =/  uj=json  (gj o 'usage')
+    ?.  ?=([%o *] uj)  acc
+    =/  in-t=@ud  (gn uj 'inputTokens')
+    =/  out-t=@ud  (gn uj 'outputTokens')
+    acc(in (add in.acc in-t), out (add out.acc out-t), work &)
+  [nseq.st txt.st done.st fail.st work.st (flop perms.st) in.st out.st]
+::  +reins-wrap-chat-resp: package a Reins answer as an OpenAI chat
+::  completion JSON cord so every proxy caller, decision caller and
+::  usage reader sees the exact standard shape
+::
+++  reins-wrap-chat-resp
+  |=  [id=@t model=@t created=@ud text=@t in=@ud out=@ud]
+  ^-  @t
+  =/  msg=json  (pairs:enjs:format ~[['role' s+'assistant'] ['content' s+text]])
+  =/  ch=json   (pairs:enjs:format ~[['index' (en-num 0)] ['message' msg] ['finish_reason' s+'stop']])
+  =/  usg=json
+    %-  pairs:enjs:format
+    :~  ['prompt_tokens' (en-num in)]
+        ['completion_tokens' (en-num out)]
+        ['total_tokens' (en-num (add in out))]
+    ==
+  %-  en:json:html
+  %-  pairs:enjs:format
+  :~  ['id' s+id]
+      ['object' s+'chat.completion']
+      ['created' (en-num created)]
+      ['model' s+model]
+      ['choices' a+~[ch]]
+      ['usage' usg]
+  ==
+::  +de-op-reins-track: record or drop an in-flight ephemeral Reins
+::  session so tick can reap any left behind by a crash or reload
+::
+++  de-op-reins-track
+  |=  jon=json
+  ^-  (each [key=@t host=@t drop=?] @t)
+  =/  key=@t  (gs jon 'key')
+  ?:  =('' key)  [%| 'key: required']
+  =/  drp=?  (gb jon 'drop')
+  ?:  drp  [%& [key '' &]]
+  =/  host=@t  (gs jon 'host')
+  ?:  =('' host)  [%| 'host: required']
+  [%& [key host |]]
 --

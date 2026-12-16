@@ -140,7 +140,7 @@
   =/  got  (de-provider:arm (jo '{"id":"a","kind":"x"}'))
   ;:  weld
     (expect !>(?=(%| -.got)))
-    (expect-eq !>('kind: openai-compatible or openrouter') !>(?:(?=(%| -.got) p.got '')))
+    (expect-eq !>('kind: openai-compatible, openrouter or reins') !>(?:(?=(%| -.got) p.got '')))
   ==
 ++  test-de-provider-names-id
   =/  got  (de-provider:arm (jo '{"kind":"openrouter"}'))
@@ -155,7 +155,7 @@
   ==
 ++  p-full
   ^-  provider:arm
-  ['stub' 'Stub' %openrouter 'http://127.0.0.1:3399/v1' 'stub-key' 'prov-key']
+  ['stub' 'Stub' %openrouter 'http://127.0.0.1:3399/v1' 'stub-key' 'prov-key' '' '']
 ++  test-en-provider-masked
   =/  txt=tape  (trip (en:json:html (en-provider-masked:arm p-full)))
   ;:  weld
@@ -1423,5 +1423,118 @@
     %-  expect-eq
     :-  !>(`(unit @t)``'f/1')
     !>((~(get by (resolve:arm [tiers ~])) 'default'))
+  ==
+::  ==  reins provider and helpers
+::
+++  test-de-provider-reins
+  =/  ok   (de-provider:arm (jo '{"id":"reins","name":"Reins","kind":"reins"}'))
+  =/  pin  (de-provider:arm (jo '{"id":"r2","kind":"reins","host":"~syx","account":"personal"}'))
+  =/  bad  (de-provider:arm (jo '{"id":"r3","kind":"reins","host":"not-a-ship"}'))
+  =/  enc  ?:(?=(%& -.pin) (en-provider-masked:arm p.pin) ~)
+  ;:  weld
+    (expect !>(?=(%& -.ok)))
+    (expect-eq !>('') !>(?:(?=(%& -.ok) base-url.p.ok 'x')))
+    (expect-eq !>(%reins) !>(?:(?=(%& -.ok) kind.p.ok %openrouter)))
+    (expect !>(?=(%& -.pin)))
+    (expect-eq !>('~syx') !>((gs:arm enc 'host')))
+    (expect-eq !>('personal') !>((gs:arm enc 'account')))
+    (expect !>(?=(%| -.bad)))
+    (expect-eq !>('host: a ship name such as ~zod, or blank') !>(?:(?=(%| -.bad) p.bad '')))
+  ==
+++  test-reins-candidate-hosts
+  =/  disp=json
+    %-  jo
+    '{"machines":[{"ship":"~zod"},{"ship":"~nec"}],"projects":[{"held":[{"ship":"~nec"}]}],"defaults":{"":{"host":"~bus"}},"hermes":[]}'
+  =/  devs=json
+    %-  jo
+    '{"self":{"ship":"~syx","state":"active"},"devices":[{"ship":"~bus","state":"paused"},{"ship":"~wet","state":"active"}]}'
+  =/  auto  (reins-candidate-hosts:arm '' disp devs)
+  =/  pin   (reins-candidate-hosts:arm '~nec' disp devs)
+  ;:  weld
+    (expect-eq !>(`(list @p)`~[~zod ~syx ~wet]) !>(auto))
+    (expect-eq !>(`(list @p)`~[~nec]) !>(pin))
+  ==
+++  test-reins-import-and-filter
+  =/  inv1=json
+    %-  jo
+    '{"harness":"up","agents":[{"id":"claude-code","name":"Claude Code","meta":"{\\"models\\":[{\\"id\\":\\"claude-opus-5-5\\",\\"label\\":\\"Opus 5.5\\"},{\\"id\\":\\"default\\",\\"label\\":\\"Default\\"}]}"},{"id":"antigravity","name":"Antigravity","meta":"{\\"signedIn\\":true}"},{"id":"echo","name":"Echo","meta":"{}"},{"id":"reclaim","name":"Free up space","meta":"{}"},{"id":"drain-scan","name":"Drain check","meta":"{}"},{"id":"harness-config","name":"Harness settings","meta":"{}"}]}'
+  =/  inv2=json
+    %-  jo
+    '{"harness":"up","agents":[{"id":"claude-code","name":"Claude Code","meta":"{\\"models\\":[{\\"id\\":\\"claude-opus-5-5\\",\\"label\\":\\"Opus 5.5\\"}]}"},{"id":"hermes","name":"Hermes","meta":"{}"}]}'
+  =/  down=json  (jo '{"harness":"down","agents":[{"id":"claude-code","name":"Claude Code","meta":"{}"}]}')
+  =/  rows  (reins-import-rows:arm 'reins' ~[inv1 inv2 down])
+  =/  ids=(list @t)  (turn rows |=(r=model-row:arm id.r))
+  ;:  weld
+    ::  claude-opus-5-5 + default (2) + antigravity defaults (5) + hermes/default (1) = 8, deduplicated
+    (expect-eq !>(8) !>((lent rows)))
+    (expect !>((lien ids |=(i=@t =('claude-code/claude-opus-5-5' i)))))
+    (expect !>((lien ids |=(i=@t =('antigravity/gemini-4-neon-high' i)))))
+    (expect !>((lien ids |=(i=@t =('hermes/default' i)))))
+    ::  non-chat maintenance agents never appear
+    (expect !>(!(lien ids |=(i=@t =('echo/default' i)))))
+    (expect !>(!(lien ids |=(i=@t =('reclaim/default' i)))))
+    (expect !>(!(lien ids |=(i=@t =('drain-scan/default' i)))))
+    (expect !>(!(lien ids |=(i=@t =('harness-config/default' i)))))
+    ::  signed-out antigravity is omitted
+    =/  out=json  (jo '{"harness":"up","agents":[{"id":"antigravity","name":"Antigravity","meta":"{\\"signedIn\\":false}"}]}')
+    (expect-eq !>(0) !>((lent (reins-import-rows:arm 'reins' ~[out]))))
+  ==
+++  test-reins-parse-upstream
+  ;:  weld
+    (expect-eq !>(`(unit [@ta @t])``[%claude-code 'claude-opus-5-5']) !>((reins-parse-upstream:arm 'claude-code/claude-opus-5-5')))
+    (expect-eq !>(`(unit [@ta @t])``[%antigravity 'gemini-4-neon-high']) !>((reins-parse-upstream:arm 'antigravity/gemini-4-neon-high')))
+    (expect-eq !>(`(unit [@ta @t])``[%hermes 'default']) !>((reins-parse-upstream:arm 'hermes')))
+    (expect-eq !>(`(unit [@ta @t])``[%claude-code 'claude-sonnet-5-5']) !>((reins-parse-upstream:arm 'claude-sonnet-5-5')))
+    (expect-eq !>(`(unit [@ta @t])`~) !>((reins-parse-upstream:arm 'shell/bash')))
+    (expect-eq !>(`(unit [@ta @t])`~) !>((reins-parse-upstream:arm 'reclaim/default')))
+    (expect-eq !>(`(unit [@ta @t])`~) !>((reins-parse-upstream:arm '')))
+  ==
+++  test-reins-start-opts
+  =/  o1  (jo (reins-start-opts:arm 'default' ''))
+  =/  o2  (jo (reins-start-opts:arm 'claude-opus-5-5' 'personal'))
+  ;:  weld
+    (expect-eq !>(%.y) !>((gb:arm o1 'inference')))
+    (expect-eq !>(%.y) !>((gb:arm o1 'review')))
+    (expect-eq !>('default') !>((gs:arm o1 'permissionMode')))
+    (expect !>(!(has-key:arm o1 'model')))
+    (expect !>(!(has-key:arm o1 'account')))
+    (expect-eq !>('claude-opus-5-5') !>((gs:arm o2 'model')))
+    (expect-eq !>('personal') !>((gs:arm o2 'account')))
+  ==
+++  test-reins-chat-prompt
+  =/  one
+    %-  reins-chat-prompt:arm
+    (jo '{"messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hello"}]}')
+  =/  multi
+    %-  reins-chat-prompt:arm
+    (jo '{"response_format":{"type":"json_object"},"messages":[{"role":"user","content":[{"type":"text","text":"Describe"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]},{"role":"assistant","content":"Sure"},{"role":"user","content":"Go"}]}')
+  ;:  weld
+    (expect !>(?=(^ (find "Be brief." (trip text.one)))))
+    (expect !>(?=(^ (find "Hello" (trip text.one)))))
+    (expect-eq !>(0) !>((lent images.one)))
+    (expect !>(?=(^ (find "User: Describe" (trip text.multi)))))
+    (expect !>(?=(^ (find "Assistant: Sure" (trip text.multi)))))
+    (expect !>(?=(^ (find "valid JSON only" (trip text.multi)))))
+    (expect-eq !>(1) !>((lent images.multi)))
+    (expect-eq !>([mime='image/png' data='AAAA']) !>((snag 0 images.multi)))
+  ==
+++  test-reins-fold-and-wrap
+  =/  log=json
+    %-  jo
+    '[{"seq":0,"event":{"type":"output","content":"{\\"turn\\":\\"working\\"}"}},{"seq":1,"event":{"type":"permission-request","reqId":"r1"}},{"seq":2,"event":{"type":"output","content":"{\\"text\\":\\"Part one\\"}"}},{"seq":3,"event":{"type":"output","content":"{\\"text\\":\\"Part two\\"}"}},{"seq":4,"event":{"type":"output","content":"{\\"usage\\":{\\"inputTokens\\":120,\\"outputTokens\\":30}}"}},{"seq":5,"event":{"type":"output","content":"{\\"turn\\":\\"idle\\"}"}}]'
+  =/  f  (reins-fold-log:arm log 0 '' | 0 0)
+  =/  wrapped=@t  (reins-wrap-chat-resp:arm 'reins-1' 'claude-code/claude-opus-5-5' 1.700.000.000 text.f in.f out.f)
+  =/  usg  (read-usage:arm wrapped)
+  =/  fail-log=json
+    (jo '[{"seq":0,"event":{"type":"status","status":"running","detail":"turn failed: bad auth"}}]')
+  =/  ff  (reins-fold-log:arm fail-log 0 '' | 0 0)
+  ;:  weld
+    (expect-eq !>(6) !>(next-seq.f))
+    (expect-eq !>('Part one\0a\0aPart two') !>(text.f))
+    (expect-eq !>(%.y) !>(done.f))
+    (expect-eq !>(`(unit @t)`~) !>(failed.f))
+    (expect-eq !>(`(list @t)`~['r1']) !>(perm-ids.f))
+    (expect-eq !>(`(unit [in=@ud out=@ud])``[120 30]) !>(usg))
+    (expect-eq !>(`(unit @t)``'turn failed: bad auth') !>(failed.ff))
   ==
 --
