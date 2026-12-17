@@ -1299,10 +1299,10 @@ curl('POST', API + '/plans', {'id': 'ten', 'name': 'Ten', 'kind': 'topup', 'pric
 settle()
 curl('PUT', API + '/vendor', {'ship': '~zod'})
 settle(1)
-# queue an op so client.sig is actively busy against unreachable ~zod
+# queue an op and wait past nap ~s2 so client.sig is actively inside take-peek on ~zod
 code, qco = curl('POST', API + '/checkout', {'rail': 'stripe', 'amount': 10000000, 'wait': False})
 check('checkout queues while vendor is unreachable', code == 202 and dictish(qco).get('nonce'), (code, qco))
-settle(1)
+settle(4)
 t0 = time.time()
 code, ocat = curl('GET', API + '/catalog?own=1', timeout=10)
 check('GET /api/catalog?own=1 reads local catalog fast with unreachable vendor',
@@ -1326,6 +1326,21 @@ code, k2 = curl('POST', API + '/keys', {'name': 'after-unreachable'}, timeout=20
 check('POST /api/keys mints quickly after switching away from unreachable vendor',
       code == 200 and bool(dictish(k2).get('secret')) and time.time() - t0 < 15,
       (code, k2, round(time.time() - t0, 2)))
+# a pending delete-account on a dead vendor must survive vendor switch AND not block minting on self
+curl('PUT', API + '/vendor', {'ship': '~zod'})
+settle(1)
+code, ddel = curl('POST', API + '/delete-account', timeout=60)
+dnonce = dictish(ddel).get('nonce', '')
+check('delete-account on unreachable ~zod queues 202', code == 202 and bool(dnonce), (code, ddel))
+curl('PUT', API + '/vendor', {'ship': SELF})
+settle(1)
+ops_del = json.loads(raw('/client.json') or '{}').get('ops', {})
+check('vendor-scoped delete op survives switch to self', dnonce in ops_del, ops_del)
+t0 = time.time()
+code, k3 = curl('POST', API + '/keys', {'name': 'with-dead-delete'}, timeout=20)
+check('POST /api/keys mints quickly despite pending delete-account on dead ~zod',
+      code == 200 and bool(dictish(k3).get('secret')) and time.time() - t0 < 15,
+      (code, k3, round(time.time() - t0, 2)))
 curl('DELETE', API + '/plans/ten')
 curl('PUT', API + '/catalog', [])
 curl('DELETE', API + '/providers/stub')

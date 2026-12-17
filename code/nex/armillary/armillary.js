@@ -776,11 +776,15 @@
   }
   var LEASE_NOTE = '<p class="muted">Under a lease your calls go straight to the provider, which reports what was spent every ten minutes but not the tokens or the model; that spend shows as <code>openrouter</code>.</p>';
   // +myData: a customer's own use, from its account view
-  function myData(d) {
+  function myData(d, status) {
     var out = '<h1>Data</h1>';
     if (!d || !d.vendor) return out + '<div class="card"><p class="muted">Name a vendor on Account first; your use shows here once you buy from one.</p></div>';
     var u = d.daily;
-    if (!u || !u.series) return out + '<div class="card"><p class="muted">Your vendor\'s Armillary does not send use by day yet. It will once it runs version 25.</p></div>';
+    if (!u || !u.series) {
+      if (status === 'loading') return out + '<div class="card"><p class="muted">Reading daily usage from <code>' + esc(d.vendor) + '</code>...</p></div>';
+      if (status === 'unreachable') return out + '<div class="card"><p class="muted">Could not read daily usage from <code>' + esc(d.vendor) + '</code>.</p></div>';
+      return out + '<div class="card"><p class="muted">Your vendor\'s Armillary does not send use by day yet. It will once it runs version 25.</p></div>';
+    }
     var s = u.series, bal = Number(d.balance || 0);
     var rate = rateOf(s, 'spent', 7) || rateOf(s, 'spent', 30);
     var run = runway(bal, rate);
@@ -1175,7 +1179,8 @@
       '<div class="field"><label>&nbsp;</label><button data-my-mint="1">Mint a key</button></div></div></div>';
     out += myLease(acct);
     out += '<div class="card"><h2>Inference config</h2>';
-    if (!cfg) out += '<p class="muted">No key yet, so there is nothing for a client to run on.</p>';
+    if (cfg === 'loading') out += '<p class="muted">Reading inference config...</p>';
+    else if (!cfg) out += '<p class="muted">No key yet, so there is nothing for a client to run on.</p>';
     else {
       out += '<p class="muted">This is what <code>GET /api/inference</code> answers.</p>' +
         '<p class="muted">Mode <code>' + esc(cfg.mode || '') + '</code>.</p>' +
@@ -1516,6 +1521,7 @@
   // it was made at. A read that comes back after navigation or a newer refresh
   // is dropped.
   var refreshGen = 0;
+  var viewAbort = null;
   function drawer(gen) {
     var at = location.hash;
     return function (html) {
@@ -1535,6 +1541,10 @@
   function refresh() {
     dirty = false;
     if (typeof document !== 'undefined' && document.querySelectorAll) markNav();
+    if (viewAbort) { try { viewAbort.abort(); } catch (_) {} }
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    viewAbort = ctrl;
+    var sig = ctrl ? { signal: ctrl.signal } : undefined;
     var gen = ++refreshGen;
     var isCurrent = function () { return gen === refreshGen; };
     var r = route(location.hash);
@@ -1549,7 +1559,7 @@
     // fetch /reins in the background so customer and vendor pages draw
     // without waiting on scries; redraw only if status changed and idle
     function probeReins(onChange) {
-      api('/reins').then(function (rn) {
+      api('/reins', sig).then(function (rn) {
         if (!rn || !isCurrent()) return;
         var prev = JSON.stringify(myReins);
         var next = JSON.stringify(rn);
@@ -1558,7 +1568,7 @@
       }).catch(function () {});
     }
     if (r.name === 'my-account') {
-      p = api('/account').then(function (d) {
+      p = api('/account', sig).then(function (d) {
         if (!isCurrent()) return;
         var vendor = (d && d.vendor) || '';
         if (vendor !== myVendor) myPlans = [];
@@ -1567,9 +1577,9 @@
         // populate Reins status from local endpoints immediately, never waiting on a remote vendor
         var prevKey = JSON.stringify([myReins, myReinsProvs, myReinsCat]);
         Promise.all([
-          api('/reins').catch(function () { return myReins; }),
-          api('/providers').catch(function () { return myReinsProvs; }),
-          api('/catalog?own=1').catch(function () { return myReinsCat; }),
+          api('/reins', sig).catch(function () { return myReins; }),
+          api('/providers', sig).catch(function () { return myReinsProvs; }),
+          api('/catalog?own=1', sig).catch(function () { return myReinsCat; }),
         ]).then(function (xs) {
           if (!isCurrent()) return;
           myReins = xs[0] || myReins;
@@ -1583,7 +1593,7 @@
         // fetch vendor plans in the background so an unreachable or slow vendor never blocks Account
         if (vendor && !(d && d.free)) {
           var prevPlans = JSON.stringify(myPlans);
-          api('/plans').then(function (pl) {
+          api('/plans', sig).then(function (pl) {
             if (!isCurrent()) return;
             myPlans = pl || [];
             if (JSON.stringify(myPlans) !== prevPlans && !typing() && !dirty) {
@@ -1593,13 +1603,19 @@
         }
       });
     } else if (r.name === 'payments') {
-      p = api('/settings').then(function (st) {
+      p = api('/settings', sig).then(function (st) {
+        if (!isCurrent()) return;
         st0 = st;
-        return api('/plans?own=1').then(function (pl) {
-          return api('/log').catch(function () { return []; }).then(function (lg) {
-            return api('/providers').catch(function () { return []; }).then(function (pv) {
-              return api('/refunds-due').catch(function () { return []; }).then(function (rd) {
-                return api('/account').catch(function () { return {}; }).then(function (me) {
+        return api('/plans?own=1', sig).then(function (pl) {
+          if (!isCurrent()) return;
+          return api('/log', sig).catch(function () { return []; }).then(function (lg) {
+            if (!isCurrent()) return;
+            return api('/providers', sig).catch(function () { return []; }).then(function (pv) {
+              if (!isCurrent()) return;
+              return api('/refunds-due', sig).catch(function () { return []; }).then(function (rd) {
+                if (!isCurrent()) return;
+                return api('/account', sig).catch(function () { return {}; }).then(function (me) {
+                  if (!isCurrent()) return;
                   draw(payments(st, pl || [], lg || [], planEditing, pv || [], rd || [], me || {}, myReins));
                   probeReins(function (rn) {
                     draw(payments(st, pl || [], lg || [], planEditing, pv || [], rd || [], me || {}, rn));
@@ -1612,39 +1628,61 @@
       });
     } else if (r.name === 'data' && !providerMode) {
       // draw cached account data first; fetch the vendor's daily history in the background
-      p = api('/account').then(function (d) {
+      p = api('/account', sig).then(function (d) {
         if (!isCurrent()) return;
-        draw(myData(d));
-        if (d && d.vendor && d.vendor !== d.self) {
-          api('/account?history=1').then(function (full) {
+        var remote = !!(d && d.vendor && d.vendor !== d.self);
+        draw(myData(d, remote ? 'loading' : ''));
+        if (remote) {
+          api('/account?history=1', sig).then(function (full) {
             if (!isCurrent() || typing() || dirty) return;
             draw(myData(full));
-          }).catch(function () {});
+          }).catch(function () {
+            if (!isCurrent() || typing() || dirty) return;
+            draw(myData(d, 'unreachable'));
+          });
         }
       });
     } else if (r.name === 'data') {
-      p = api('/data?days=' + encodeURIComponent(dataDays)).then(function (d) { draw(vendorData(d, dataDays)); });
+      p = api('/data?days=' + encodeURIComponent(dataDays), sig).then(function (d) {
+        if (!isCurrent()) return;
+        draw(vendorData(d, dataDays));
+      });
     } else if (r.name === 'report') {
-      p = api('/report?days=' + encodeURIComponent(reportDays))
-        .then(function (d) { draw(report(d, reportDays)); });
+      p = api('/report?days=' + encodeURIComponent(reportDays), sig)
+        .then(function (d) { if (!isCurrent()) return; draw(report(d, reportDays)); });
     } else if (r.name === 'keys') {
-      p = api('/keys').then(function (keys) {
-        return api('/inference').catch(function () { return null; })
-          .then(function (cfg) {
-            return api('/account').catch(function () { return null; })
-              .then(function (acct) { draw(myKeys(keys || [], cfg, custMinted, acct)); });
-          });
+      // draw keys and account locally first; /inference can remote-peek the vendor's catalog
+      p = Promise.all([
+        api('/keys', sig),
+        api('/account', sig).catch(function () { return null; }),
+      ]).then(function (xs) {
+        if (!isCurrent()) return;
+        var keys = xs[0] || [];
+        var acct = xs[1];
+        draw(myKeys(keys, keys.length ? 'loading' : null, custMinted, acct));
+        api('/inference', sig).catch(function () { return null; }).then(function (cfg) {
+          if (!isCurrent() || typing() || dirty) return;
+          draw(myKeys(keys, cfg, custMinted, acct));
+        });
       });
     } else if (r.name === 'catalog' && !providerMode) {
-      p = api('/catalog').then(function (rows) { buyRows = rows || []; draw(buyCatalog(buyRows, buyFilter)); });
+      p = api('/catalog', sig).then(function (rows) {
+        if (!isCurrent()) return;
+        buyRows = rows || [];
+        draw(buyCatalog(buyRows, buyFilter));
+      });
     } else if (r.name === 'catalog') {
-      p = api('/catalog?own=1').then(function (rows) {
+      p = api('/catalog?own=1', sig).then(function (rows) {
+        if (!isCurrent()) return;
         catRows = rows || [];
-        return api('/suggested').catch(function () { return mySuggested; }).then(function (sg) {
+        return api('/suggested', sig).catch(function () { return mySuggested; }).then(function (sg) {
+          if (!isCurrent()) return;
           mySuggested = sg || mySuggested;
-          return api('/brave').catch(function () { return myBrave; }).then(function (bv) {
+          return api('/brave', sig).catch(function () { return myBrave; }).then(function (bv) {
+            if (!isCurrent()) return;
             myBrave = bv || myBrave;
-            return api('/providers').catch(function () { return null; }).then(function (pv) {
+            return api('/providers', sig).catch(function () { return null; }).then(function (pv) {
+              if (!isCurrent()) return;
               if (pv) myRouter = pv.some(function (p) { return p.kind === 'openrouter'; });
               draw(catalog(catRows, catFilter));
             });
@@ -1652,13 +1690,17 @@
         });
       });
     } else if (r.name === 'accounts') {
-      p = api('/accounts').then(function (rows) { draw(accounts(rows || [], acctSearch)); });
+      p = api('/accounts', sig).then(function (rows) {
+        if (!isCurrent()) return;
+        draw(accounts(rows || [], acctSearch));
+      });
     } else if (r.name === 'account') {
       // a ship with no account is a 404, and the view draws anyway
-      p = api('/accounts/' + seg(r.ship)).catch(function () { return null; })
-        .then(function (d) { draw(account(r.ship, d, minted)); });
+      p = api('/accounts/' + seg(r.ship), sig).catch(function () { return null; })
+        .then(function (d) { if (!isCurrent()) return; draw(account(r.ship, d, minted)); });
     } else {
-      p = api('/providers').then(function (rows) {
+      p = api('/providers', sig).then(function (rows) {
+        if (!isCurrent()) return;
         var list = rows || [];
         draw(providers(list, tests, editing, myReins));
         probeReins(function (rn) { draw(providers(list, tests, editing, rn)); });
@@ -1912,18 +1954,29 @@
     } else if (d.cancelCheckout) {
       cancelCheckout(d.cancelCheckout, b);
     } else if (d.refreshView) {
-      var stopRead = busy('Reading your balance from ' + (myVendor || 'the vendor'));
-      var drawAccount = drawer(refreshGen);
+      var refreshVendor = myVendor;
+      var startGen = refreshGen;
+      var at = location.hash;
+      var stopRead = busy('Reading your balance from ' + (refreshVendor || 'the vendor'));
       Promise.all([
         api('/account?fresh=1'),
         api('/plans').catch(function () { return myPlans; }),
       ]).then(function (xs) {
-        var dd = xs[0];
-        myPlans = xs[1] || [];
-        drawAccount(myAccount(dd, myPlans, myReins, myReinsProvs, myReinsCat));
         stopRead();
-        say('Balance read from ' + (myVendor || 'the vendor') + ' just now');
-      }).catch(function (e) { stopRead(); say(e.message, true); });
+        var dd = xs[0];
+        var gotVendor = (dd && dd.vendor) || '';
+        if (gotVendor !== myVendor || gotVendor !== refreshVendor) return;
+        myPlans = xs[1] || [];
+        if (location.hash === at && !typing() && !dirty) {
+          view.innerHTML = myAccount(dd, myPlans, myReins, myReinsProvs, myReinsCat);
+        }
+        if (startGen === refreshGen) {
+          say('Balance read from ' + (myVendor || 'the vendor') + ' just now');
+        }
+      }).catch(function (e) {
+        stopRead();
+        if (startGen === refreshGen) say(e.message, true);
+      });
     } else if (d.topup) {
       var amount = micro(document.getElementById('t-amount').value);
       var railEl = view.querySelector('input[name="rail"]:checked');

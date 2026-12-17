@@ -2250,8 +2250,12 @@
   ;<  keys=json  bind:m  (read-json (rf 0 / %'keys.json'))
   =/  km=(map @t json)  ?:(?=([%o *] keys) p.keys ~)
   ?:  (~(has by km) id.k)  (note-then-no 'store-key' 'already held' '')
-  ::  a key belongs to the vendor that minted it, which is the vendor now
+  ::  a key belongs to the vendor that minted it; refuse a late write
+  ::  whose source vendor no longer matches vendor.json
+  =/  src-v=@t  (gs:arm jon 'vendor')
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
+  ?:  &(!=('' src-v) !=(src-v (gs:arm vj 'ship')))
+    (pure:m |)
   =/  kj=json  (en-held:arm k)
   =?  kj  ?=([%o *] kj)  [%o (~(put by p.kj) 'vendor' s+(gs:arm vj 'ship'))]
   ;<  ~  bind:m
@@ -2284,6 +2288,10 @@
   ^-  form:m
   =/  got  (de-op-store-view:arm jon)
   ?:  ?=(%| -.got)  (refuse 'store-view' p.got '')
+  =/  src-v=@t  (gs:arm jon 'vendor')
+  ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
+  ?:  &(!=('' src-v) !=(src-v (gs:arm vj 'ship')))
+    (pure:m |)
   ;<  now=@da  bind:m  get-time:io
   =/  doc=json
     ?.  ?=([%o *] p.got)  p.got
@@ -2359,6 +2367,10 @@
   ^-  form:m
   =/  got  (de-op-store-lease:arm jon)
   ?:  ?=(%| -.got)  (refuse 'store-lease' p.got '')
+  =/  src-v=@t  (gs:arm jon 'vendor')
+  ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
+  ?:  &(!=('' src-v) !=(src-v (gs:arm vj 'ship')))
+    (pure:m |)
   ;<  cur=json  bind:m  (read-json (rf 0 / %'lease.json'))
   ::  a drop leaves a mark here. The vendor's view still carries the
   ::  lease until the op lands over there, and a peek in between must
@@ -3801,12 +3813,14 @@
   ^-  form:m
   |-
   ;<  began=@da  bind:m  get-time:io
-  ::  a delete op names its vendor itself: it is sent, and its answer
-  ::  read, whether or not this ship still has a vendor
-  ;<  queued=?  bind:m  client-deletes
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
   =/  vendor=(unit @p)  (slaw %p (gs:arm vj 'ship'))
   ?~  vendor
+    ::  a delete op names its vendor itself: it is sent, and its answer
+    ::  read, whether or not this ship still has a vendor
+    ;<  queued=?  bind:m  client-deletes
+    ;<  after=(unit @p)  bind:m  (vendor-of 0)
+    ?.  =(vendor after)  $
     ::  a ship with no vendor waits, but not forever: the prod that
     ::  named a vendor can land before the writer has written it down,
     ::  and then only a second look finds it. A delete op still queued
@@ -3816,14 +3830,31 @@
     ;<  *  bind:m  take-poke-quiet
     ;<  ~  bind:m  (cancel-timer:io /idle)
     $
+  ::  service the active vendor BEFORE pending deletes so a dead vendor
+  ::  with a queued delete-account never stalls the current vendor
   ;<  ~  bind:m  (client-pass u.vendor)
   ;<  after=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(vendor after)  $
+  ;<  queued=?  bind:m  client-deletes
+  ;<  after2=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(vendor after2)  $
+  ;<  fresh-op=?  bind:m  has-unsent-ops
+  ?:  fresh-op  $
   ;<  now=@da  bind:m  get-time:io
-  ;<  ~  bind:m  (set-timer:io /tick (add now ~m5))
+  ;<  ~  bind:m  (set-timer:io /tick (add now ?:(queued ~m1 ~m5)))
   ;<  ~  bind:m  (take-fresh-prod began)
   ;<  ~  bind:m  (cancel-timer:io /tick)
   $
+++  has-unsent-ops
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
+  =/  ops=json  (gj:arm cj 'ops')
+  =/  om=(map @t json)  ?:(?=([%o *] ops) p.ops ~)
+  %-  pure:m
+  %+  lien  ~(tap by om)
+  |=  [n=@t j=json]
+  &(=('' (gs:arm j 'vendor')) !(gb:arm j 'sent'))
 ::  +take-fresh-prod: the next poke that asks for more than the pass
 ::  that began at .began did. A prod sent before that pass began is
 ::  answered by it, since the pass sent every op queued by then and
@@ -3890,12 +3921,12 @@
   ::  is followed by the next pass, which a waiting route prods
   ;<  ~  bind:m  ?~(todo (pure:(fiber:fiber:nexus ,~) ~) (nap ~s2))
   ;<  cur=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(`vendor cur)  (pure:m ~)
+  ?.  =(`vendor cur)  (cancel-sent sent)
   ;<  t0=@da  bind:m  get-time:io
   ;<  got=(unit json)  bind:m  (peek-view vendor)
   ;<  t1=@da  bind:m  get-time:io
   ;<  cur2=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(`vendor cur2)  (pure:m ~)
+  ?.  =(`vendor cur2)  (cancel-sent sent)
   ;<  ~  bind:m
     ?~  got  (pure:(fiber:fiber:nexus ,~) ~)
     ::  how long the read itself took travels with the view, so a slow
@@ -3938,19 +3969,28 @@
 ::  and +absorb-view dropped it; one with no nonce of its own can never
 ::  show in the view, so it is dropped.
 ::
+++  cancel-sent
+  |=  sent=(list sending)
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ?~  sent  (pure:m ~)
+  ;<  ~  bind:m
+    ?~  wires.i.sent  (pure:(fiber:fiber:nexus ,~) ~)
+    (cancel-timer:io tw.u.wires.i.sent)
+  (cancel-sent t.sent)
 ++  settle-sent
   |=  [vendor=@p sent=(list sending)]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ?~  sent  (pure:m ~)
   ;<  cur=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(`vendor cur)  (pure:m ~)
+  ?.  =(`vendor cur)  (cancel-sent sent)
   =/  f=sending  i.sent
   ;<  ok=?  bind:m
     ?~  wires.f  (pure:(fiber:fiber:nexus ,?) &)
     (remote-poke-await vendor u.wires.f)
   ;<  cur2=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(`vendor cur2)  (pure:m ~)
+  ?.  =(`vendor cur2)  (cancel-sent t.sent)
   ;<  ~  bind:m
     =/  n  (fiber:fiber:nexus ,~)
     ?.  ok  (pure:n ~)
@@ -4013,8 +4053,22 @@
     (delete-each t.rows)
   ;<  ~  bind:m
     ?:  (gb:arm row 'done')  (drop-answered n row)
-    ;<  *  bind:(fiber:fiber:nexus ,~)  (send-op u.vendor (gj:arm row 'payload'))
-    ;<  got=(unit json)  bind:(fiber:fiber:nexus ,~)  (peek-tombstone u.vendor n)
+    ::  fire the resend without blocking 30s on its poke ack; the
+    ::  tombstone peek is the answer, and an abort prod for a different
+    ::  active vendor can cut the tombstone wait at once
+    ;<  our=@p  bind:m  get-our:io
+    ;<  tw=(unit wire)  bind:m
+      =/  wn  (fiber:fiber:nexus ,(unit wire))
+      ?:  =(u.vendor our)
+        ;<  *  bind:wn  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] (gj:arm row 'payload')])
+        (pure:wn ~)
+      ;<  ws=[w=wire tw=wire]  bind:wn
+        (remote-poke-fire u.vendor [%& armillary-instance:arm %'inbox.sig'] (gj:arm row 'payload'))
+      (pure:wn `tw.ws)
+    ;<  got=(unit json)  bind:m  (peek-tombstone u.vendor n)
+    ;<  ~  bind:m
+      ?~  tw  (pure:(fiber:fiber:nexus ,~) ~)
+      (cancel-timer:io u.tw)
     ?~  got  (pure:(fiber:fiber:nexus ,~) ~)
     %+  poke-writer  0
     %-  pairs:enjs:format
@@ -4023,6 +4077,8 @@
         ['deleted' b+(gb:arm u.got 'deleted')]
         ['why' s+(gs:arm u.got 'why')]
     ==
+  ;<  fresh-op=?  bind:m  has-unsent-ops
+  ?:  fresh-op  (pure:m ~)
   (delete-each t.rows)
 ::  +peek-tombstone: a delete op's answer on the vendor, or ~ while
 ::  there is none. Our own ship is read locally.
@@ -4130,14 +4186,15 @@
   |=  [vendor=@p jon=json]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
+  =/  vtxt=@t  (scot %p vendor)
   ;<  ~  bind:m
-    (poke-writer 0 (pairs:enjs:format ~[['op' s+'store-view'] ['view' jon]]))
+    (poke-writer 0 (pairs:enjs:format ~[['op' s+'store-view'] ['vendor' s+vtxt] ['view' jon]]))
   =/  v=(unit view:arm)  (de-view:arm jon)
   ?~  v  (pure:m ~)
   ::  the lease travels in the view and is kept on its own, so the one
   ::  route a client reads does not have to dig through a whole account
   ;<  ~  bind:m
-    (poke-writer 0 (pairs:enjs:format ~[['op' s+'store-lease'] ['lease' lease.u.v]]))
+    (poke-writer 0 (pairs:enjs:format ~[['op' s+'store-lease'] ['vendor' s+vtxt] ['lease' lease.u.v]]))
   ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
   =/  ops=json  (gj:arm cj 'ops')
   =/  om=(map @t json)  ?:(?=([%o *] ops) p.ops ~)
@@ -4157,11 +4214,15 @@
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ?~  rows  (pure:m ~)
+  ;<  cur=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(`vendor cur)  (pure:m ~)
   =/  r  i.rows
   ::  a key we already hold that the vendor still shows: our got-key
   ::  was lost, so it goes again, or the secret stays in the view
   ?:  (~(has in have) id.r)
     ;<  *  bind:m  (send-op vendor (en-inbox:arm [%got-key id.r]))
+    ;<  cur2=(unit @p)  bind:m  (vendor-of 0)
+    ?.  =(`vendor cur2)  (pure:m ~)
     ::  and its mint is done: an op left queued goes again two minutes
     ::  on, and mints a second key once the vendor has let this one go
     ;<  ~  bind:m
@@ -4172,8 +4233,10 @@
   ;<  now=@da  bind:m  get-time:io
   =/  k=held-key:arm  [id.r name.r secret.r now]
   ;<  ~  bind:m
-    (poke-writer 0 (pairs:enjs:format ~[['op' s+'store-key'] ['key' (en-held:arm k)]]))
+    (poke-writer 0 (pairs:enjs:format ~[['op' s+'store-key'] ['vendor' s+(scot %p vendor)] ['key' (en-held:arm k)]]))
   ;<  *  bind:m  (send-op vendor (en-inbox:arm [%got-key id.r]))
+  ;<  cur3=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(`vendor cur3)  (pure:m ~)
   ;<  ~  bind:m
     (poke-writer 0 (pairs:enjs:format ~[['op' s+'drop-op'] ['nonce' s+nonce.r]]))
   (take-pending vendor t.rows om have)
@@ -6188,7 +6251,7 @@
   =/  before=(set @t)  (sy (turn held |=(k=held-key:arm id.k)))
   ;<  n=@t  bind:m  fresh-nonce
   ;<  ~  bind:m  (queue-at n (en-inbox:arm [%mint-key name n]))
-  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+(scot %p u.vendor)]]))
   ;<  got=(unit held-key:arm)  bind:m  (await-key before 30)
   ?~  got
     %^  send-json  eyre-id  202
@@ -6260,7 +6323,7 @@
   ?~  vendor  (send-err eyre-id 409 'vendor: not set')
   ;<  n=@t  bind:m  fresh-nonce
   ;<  ~  bind:m  (queue-at n (en-inbox:arm [%checkout rail plan amount n]))
-  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+(scot %p u.vendor)]]))
   ?:  &((has-key:arm jon 'wait') !(gb:arm jon 'wait'))
     %^  send-json  eyre-id  202
     (pairs:enjs:format ~[['pending' b+&] ['nonce' s+n]])
