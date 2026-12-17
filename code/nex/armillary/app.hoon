@@ -3827,7 +3827,7 @@
     ::  is looked after every minute.
     ;<  now=@da  bind:m  get-time:io
     ;<  ~  bind:m  (set-timer:io /idle (add now ?:(queued ~m1 ~m5)))
-    ;<  *  bind:m  take-poke-quiet
+    ;<  *  bind:m  (take-wake /idle)
     ;<  ~  bind:m  (cancel-timer:io /idle)
     $
   ::  service the active vendor BEFORE pending deletes so a dead vendor
@@ -3849,6 +3849,8 @@
   |=  began=@da
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
+  ::  op timestamps are whole seconds (ISO-8601), so round began down
+  =/  floor=@da  (sub began (mod began ~s1))
   ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
   =/  ops=json  (gj:arm cj 'ops')
   =/  om=(map @t json)  ?:(?=([%o *] ops) p.ops ~)
@@ -3859,8 +3861,20 @@
   ?&  =('' (gs:arm j 'vendor'))
       !(gb:arm j 'sent')
       ?=(^ at)
-      (gte u.at began)
+      (gte u.at floor)
   ==
+::  +take-wake: next non-ack poke or matching timer wake on .twire
+::
+++  take-wake
+  |=  twire=path
+  =/  m  (fiber:fiber:nexus ,[=from:fiber:nexus =sage:tarball])
+  ^-  form:m
+  ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-poke-quiet
+  ?:  =([/ %poke-ack] p.sage)  (take-wake twire)
+  ?:  =([/ %timer-wake] p.sage)
+    ?.  =(twire !<(path q.sage))  (take-wake twire)
+    (pure:m [from sage])
+  (pure:m [from sage])
 ::  +take-fresh-prod: the next poke that asks for more than the pass
 ::  that began at .began did. A prod sent before that pass began is
 ::  answered by it, since the pass sent every op queued by then and
@@ -3874,12 +3888,9 @@
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ::  the client waits here between passes, so this is where what no
-  ::  wait will take is dropped (+take-poke-quiet)
-  ;<  [* =sage:tarball]  bind:m  take-poke-quiet
-  ?:  =([/ %poke-ack] p.sage)  (take-fresh-prod began)
-  ?:  =([/ %timer-wake] p.sage)
-    ?.  =(/tick !<(path q.sage))  (take-fresh-prod began)
-    (pure:m ~)
+  ::  wait will take is dropped (+take-poke-quiet via +take-wake)
+  ;<  [* =sage:tarball]  bind:m  (take-wake /tick)
+  ?:  =([/ %timer-wake] p.sage)  (pure:m ~)
   =/  at=(unit @da)
     ?.  =([/ %json] p.sage)  ~
     =/  jon=(unit json)  (mole |.(!<(json q.sage)))
