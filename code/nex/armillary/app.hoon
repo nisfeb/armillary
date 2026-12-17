@@ -536,7 +536,7 @@
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   ;<  ws=[w=wire tw=wire]  bind:m  (remote-poke-fire target lane jon)
-  (remote-poke-await ws)
+  (remote-poke-await target ws)
 ::  +remote-poke-fire: the poke sent and its thirty seconds started,
 ::  with the wires +remote-poke-await takes its answer on. Every wait in
 ::  between leaves that answer queued for it.
@@ -554,10 +554,21 @@
     [%node w &+&+[/sys/gall %'main.sig'] %poke [[/ %gall-poke] [[target %grubbery] grubbery-load+req]]]
   ;<  ~  bind:m  (set-timer:io tw (add now ~s30))
   (pure:m [w tw])
+::  +is-abort-for: a vendor-switch prod meant to cancel a wait on an old
+::  vendor without disturbing a wait already started for the new one
+::
+++  is-abort-for
+  |=  [target=@p =sage:tarball]
+  ^-  ?
+  ?.  =([/ %json] p.sage)  %.n
+  =/  jon=(unit json)  (mole |.(!<(json q.sage)))
+  ?~  jon  %.n
+  ?.  (gb:arm u.jon 'abort')  %.n
+  !=(`@t`(scot %p target) (gs:arm u.jon 'vendor'))
 ::  +remote-poke-await: the answer to a poke +remote-poke-fire sent
 ::
 ++  remote-poke-await
-  |=  [w=wire tw=wire]
+  |=  [target=@p w=wire tw=wire]
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   ;<  ok=?  bind:m
@@ -571,6 +582,7 @@
       ?.  =(w wire.u.in)  [%skip ~]
       ?~(err.u.in [%wait ~] [%done %.n])
         [~ %poke * *]
+      ?:  (is-abort-for target sage.u.in)  [%done %.n]
       ?:  =([/ %timer-wake] p.sage.u.in)
         ?.(=(tw !<(path q.sage.u.in)) [%skip ~] [%done %.y])
       ?.  =([/ %poke-ack] p.sage.u.in)  [%skip ~]
@@ -614,7 +626,7 @@
     ==
   ;<  ~  bind:m  (send-dart:io %node pw rr %peek ~ ~ %.y)
   ;<  ~  bind:m  (set-timer:io tw until)
-  ;<  got=(unit view:nexus)  bind:m  (take-peek pw tw ~)
+  ;<  got=(unit view:nexus)  bind:m  (take-peek target pw tw ~)
   ;<  ~  bind:m  (cancel-timer:io tw)
   (pure:m got)
 ::  +take-peek: one remote read's answer, as +peek-remote-wait says,
@@ -628,7 +640,7 @@
       [%time ~]
   ==
 ++  take-peek
-  |=  [pw=wire tw=wire late=(unit view:nexus)]
+  |=  [target=@p pw=wire tw=wire late=(unit view:nexus)]
   =/  m  (fiber:fiber:nexus ,(unit view:nexus))
   ^-  form:m
   ;<  in=peek-in  bind:m
@@ -651,13 +663,14 @@
         ::  the answer to a poke sent without waiting: nobody takes it
         [~ %pack *]  [%done %drop ~]
         [~ %poke * *]
+      ?:  (is-abort-for target sage.u.in)  [%done %none ~]
       ?.  =([/ %timer-wake] p.sage.u.in)  [%skip ~]
       ?.(=(tw !<(path q.sage.u.in)) [%skip ~] [%done %time ~])
     ==
   ?-  -.in
     %mine  (pure:m `v.in)
-    %late  (take-peek pw tw `v.in)
-    %drop  (take-peek pw tw late)
+    %late  (take-peek target pw tw `v.in)
+    %drop  (take-peek target pw tw late)
     %none  (pure:m ~)
     %time  (pure:m late)
   ==
@@ -2209,6 +2222,17 @@
   ;<  ~  bind:m
     ?:  =(stamped km)  (pure:(fiber:fiber:nexus ,~) ~)
     (over:io (rf 0 / %'keys.json') [[/ %json] [%o stamped]])
+  ::  drop pending customer ops queued for the old vendor (empty vendor
+  ::  field), so an unanswered checkout or mint never replays to the new
+  ::  vendor; keep delete-account ops, which carry their own vendor field
+  ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
+  =/  om=(map @t json)  =/(o=json (gj:arm cj 'ops') ?:(?=([%o *] o) p.o ~))
+  =/  kept=(map @t json)
+    %-  ~(gas by *(map @t json))
+    (skim ~(tap by om) |=([n=@t j=json] !=('' (gs:arm j 'vendor'))))
+  ;<  ~  bind:m
+    ?:  =(kept om)  (pure:(fiber:fiber:nexus ,~) ~)
+    (over:io (rf 0 / %'client.json') [[/ %json] (pairs:enjs:format ~[['ops' [%o kept]]])])
   ;<  ~  bind:m  (over:io (rf 0 / %'lease.json') [[/ %json] [%o ~]])
   ;<  ~  bind:m  write-app-inference
   ;<  ~  bind:m  (note 'set-vendor' & '' txt --0)
@@ -3793,6 +3817,8 @@
     ;<  ~  bind:m  (cancel-timer:io /idle)
     $
   ;<  ~  bind:m  (client-pass u.vendor)
+  ;<  after=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(vendor after)  $
   ;<  now=@da  bind:m  get-time:io
   ;<  ~  bind:m  (set-timer:io /tick (add now ~m5))
   ;<  ~  bind:m  (take-fresh-prod began)
@@ -3863,9 +3889,13 @@
   ::  the op. ponytail: a fixed two seconds; a peek that still misses
   ::  is followed by the next pass, which a waiting route prods
   ;<  ~  bind:m  ?~(todo (pure:(fiber:fiber:nexus ,~) ~) (nap ~s2))
+  ;<  cur=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(`vendor cur)  (pure:m ~)
   ;<  t0=@da  bind:m  get-time:io
   ;<  got=(unit json)  bind:m  (peek-view vendor)
   ;<  t1=@da  bind:m  get-time:io
+  ;<  cur2=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(`vendor cur2)  (pure:m ~)
   ;<  ~  bind:m
     ?~  got  (pure:(fiber:fiber:nexus ,~) ~)
     ::  how long the read itself took travels with the view, so a slow
@@ -3875,7 +3905,7 @@
       ?.  ?=([%o *] u.got)  u.got
       [%o (~(put by p.u.got) 'fetch_ms' (en-num:arm ms))]
     (absorb-view vendor doc)
-  (settle-sent sent)
+  (settle-sent vendor sent)
 ::  +sending: an op fired this pass, and the wires its ack comes back
 ::  on; ~ when our own inbox took it directly
 ::
@@ -3909,14 +3939,18 @@
 ::  show in the view, so it is dropped.
 ::
 ++  settle-sent
-  |=  sent=(list sending)
+  |=  [vendor=@p sent=(list sending)]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ?~  sent  (pure:m ~)
+  ;<  cur=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(`vendor cur)  (pure:m ~)
   =/  f=sending  i.sent
   ;<  ok=?  bind:m
     ?~  wires.f  (pure:(fiber:fiber:nexus ,?) &)
-    (remote-poke-await u.wires.f)
+    (remote-poke-await vendor u.wires.f)
+  ;<  cur2=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(`vendor cur2)  (pure:m ~)
   ;<  ~  bind:m
     =/  n  (fiber:fiber:nexus ,~)
     ?.  ok  (pure:n ~)
@@ -3933,7 +3967,7 @@
         ['sent' b+&]
         ['vendor' (gj:arm row.f 'vendor')]
     ==
-  (settle-sent t.sent)
+  (settle-sent vendor t.sent)
 ::  +client-deletes: the delete ops queued, each to the vendor it names.
 ::  One not yet answered is sent again and its tombstone peeked, on
 ::  every wake: a poke's ack is unobservable, the vendor deletes an
@@ -4070,6 +4104,8 @@
   ::  whole view, and refuses the read of status.json at once
   =/  dir=path  (weld armillary-instance:arm (acct-dir our))
   ;<  vw=(unit view:nexus)  bind:m  (peek-remote-wait vendor [%& %& dir %'status.json'])
+  ;<  cur=(unit @p)  bind:m  (vendor-of 0)
+  ?.  =(`vendor cur)  (pure:m ~)
   ;<  vw=(unit view:nexus)  bind:m
     ?:  ?=([~ %file *] vw)  (pure:(fiber:fiber:nexus ,(unit view:nexus)) vw)
     (peek-remote-wait vendor [%& %& dir %'view.json'])
@@ -4402,7 +4438,7 @@
     (own (serve-test-provider eyre-id s2 jon))
   ?:  &(=('POST' meth) ?=([%api %providers @ %import ~] suffix))
     (own (serve-import eyre-id s2))
-  ?:  &(=('GET' meth) ?=([%api %catalog ~] suffix))      (own (serve-catalog eyre-id))
+  ?:  &(=('GET' meth) ?=([%api %catalog ~] suffix))      (own (serve-catalog eyre-id args))
   ?:  &(=('PUT' meth) ?=([%api %catalog ~] suffix))      (own (serve-set-catalog eyre-id jon))
   ?:  &(=('GET' meth) ?=([%api %suggested ~] suffix))    (own (serve-suggested eyre-id))
   ?:  &(=('GET' meth) ?=([%api %brave ~] suffix))        (own (serve-brave-settings eyre-id))
@@ -4415,7 +4451,7 @@
   ?:  &(=('PUT' meth) ?=([%api %suggested ~] suffix))    (own (serve-set-suggested eyre-id jon))
   ::  the plans. GET serves both halves: our own list on a vendor, the
   ::  vendor's list on a customer ship, since nothing on a plan is secret
-  ?:  &(=('GET' meth) ?=([%api %plans ~] suffix))        (own (serve-plans eyre-id))
+  ?:  &(=('GET' meth) ?=([%api %plans ~] suffix))        (own (serve-plans eyre-id args))
   ?:  &(=('POST' meth) ?=([%api %plans ~] suffix))       (own (serve-add-plan eyre-id jon))
   ?:  &(=('PUT' meth) ?=([%api %plans @ ~] suffix))      (own (serve-put-plan eyre-id s2 jon))
   ?:  &(=('DELETE' meth) ?=([%api %plans @ ~] suffix))   (own (serve-drop-plan eyre-id s2))
@@ -4721,12 +4757,13 @@
 ::  catalog, read live and never cached, when the vendor is elsewhere
 ::
 ++  serve-catalog
-  |=  eyre-id=@ta
+  |=  [eyre-id=@ta args=quay:eyre]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
+  =/  own=?  =('1' (fall (get-key:kv:html-utils 'own' args) ''))
   ;<  our=@p  bind:m  get-our:io
   ;<  vendor=(unit @p)  bind:m  (vendor-of 1)
-  ?:  ?|(?=(~ vendor) =(u.vendor our))
+  ?:  ?|  own  ?=(~ vendor)  =(u.vendor our)  ==
     ;<  jon=json  bind:m  (read-json (rf 1 / %'catalog.json'))
     (send-json eyre-id 200 jon)
   ;<  got=(unit json)  bind:m  (vendor-catalog 1)
@@ -4891,12 +4928,13 @@
   ;<  ~  bind:m  prod-tick-views
   (send-json eyre-id 200 (pairs:enjs:format ~[['ok' b+&]]))
 ++  serve-plans
-  |=  eyre-id=@ta
+  |=  [eyre-id=@ta args=quay:eyre]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
+  =/  own=?  =('1' (fall (get-key:kv:html-utils 'own' args) ''))
   ;<  our=@p  bind:m  get-our:io
   ;<  vendor=(unit @p)  bind:m  (vendor-of 1)
-  ?:  ?|(?=(~ vendor) =(u.vendor our))
+  ?:  ?|  own  ?=(~ vendor)  =(u.vendor our)  ==
     ;<  plans=(list plan:arm)  bind:m  (plans-of 1)
     (send-json eyre-id 200 (en-plans-public:arm plans))
   =/  road=road:tarball  [%& %& armillary-instance:arm %'plans.json']
@@ -6117,12 +6155,13 @@
     ?~  p.got  (pure:(fiber:fiber:nexus ,~) ~)
     ;<  n=@t  bind:(fiber:fiber:nexus ,~)  fresh-nonce
     (queue-at n (en-inbox:arm [%hello ~]))
-  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+txt]]))
   ::  the first prod can reach the client before the writer has stored
   ::  the vendor, and a client that read no vendor goes back to sleep.
-  ::  The second one finds it.
+  ::  The second one finds it; abort carries the new vendor so it only
+  ::  interrupts a wait still aimed at an old vendor.
   ;<  ~  bind:m  (nap ~s1)
-  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+txt]]))
   (send-json eyre-id 200 (pairs:enjs:format ~[['ship' s+txt] ['ok' b+&]]))
 ::  +serve-my-keys: the keys this ship holds, never their secrets
 ::

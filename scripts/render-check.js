@@ -143,4 +143,17 @@ var payReins = r.payments({ public_url: 'https://x.io', own_free: false }, [], [
 is(payReins.indexOf('data-use-reins="1"') > 0, 'own use card offers Use Reins models when reins is available with models');
 var payReinsEmpty = r.payments({ public_url: 'https://x.io', own_free: false }, [], [], null, [], [], { vendor: '~nisfeb', self: '~syx' }, reinsEmpty);
 is(payReinsEmpty.indexOf('data-use-reins') < 0, 'own use card omits Use Reins button when no models are online');
+// unreachable vendor regressions: vendor switcher + Use Reins render immediately and local flows use ?own=1
+var staleAcct = r.myAccount({ vendor: '~nisfeb', self: '~syx', stale: 99999, balance: -76195, ledger: [] }, [], reinsUp, []);
+is(staleAcct.indexOf('id="v-ship"') > 0 && staleAcct.indexOf('data-set-vendor="1"') > 0 && staleAcct.indexOf('data-use-reins="1"') > 0,
+  'stale unreachable vendor still renders vendor switcher and Use Reins button without plans');
+var jsSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/armillary.js', 'utf8');
+var useReinsBlock = jsSrc.slice(jsSrc.indexOf('} else if (d.useReins)'), jsSrc.indexOf('} else if (d.useThisShip)'));
+is(useReinsBlock.indexOf("api('/catalog')") < 0 && useReinsBlock.indexOf("api('/catalog?own=1')") > 0,
+  'useReins reads local catalog (?own=1) and never blocks on a remote vendor');
+var refreshBlock = jsSrc.slice(jsSrc.indexOf('function refresh()'), jsSrc.indexOf('function later()'));
+is(refreshBlock.indexOf("api('/plans?own=1')") > 0 && refreshBlock.indexOf("api('/catalog?own=1')") > 0,
+  'provider mode views read local plans and catalog (?own=1)');
+is(refreshBlock.indexOf('if (refreshing)') < 0 && refreshBlock.indexOf('++refreshGen') > 0,
+  'refresh uses generation counter instead of a blocking lock');
 console.log('render-check ok');
