@@ -1289,6 +1289,64 @@ check('switching back finds the key again', code == 200 and dictish(d).get('key'
 curl('POST', API + '/delete-account', timeout=120)
 settle(2)
 
+print('unreachable vendor does not block local reads or switching')
+curl('POST', API + '/providers', {'id': 'stub', 'name': 'Stub', 'kind': 'openai-compatible',
+                                  'base_url': STUB, 'api_key': 'stub-key'})
+settle()
+own_cat = [{'id': 'stub/alpha', 'provider': 'stub', 'upstream': 'stub/alpha', 'in': IN, 'out': OUT, 'enabled': True}]
+curl('PUT', API + '/catalog', own_cat)
+curl('POST', API + '/plans', {'id': 'ten', 'name': 'Ten', 'kind': 'topup', 'price': 10000000, 'credit': 10000000})
+settle()
+curl('PUT', API + '/vendor', {'ship': '~zod'})
+settle(1)
+# queue an op and wait past nap ~s2 so client.sig is actively inside take-peek on ~zod
+code, qco = curl('POST', API + '/checkout', {'rail': 'stripe', 'amount': 10000000, 'wait': False})
+check('checkout queues while vendor is unreachable', code == 202 and dictish(qco).get('nonce'), (code, qco))
+settle(4)
+t0 = time.time()
+code, ocat = curl('GET', API + '/catalog?own=1', timeout=10)
+check('GET /api/catalog?own=1 reads local catalog fast with unreachable vendor',
+      code == 200 and isinstance(ocat, list) and len(ocat) == 1 and time.time() - t0 < 8,
+      (code, ocat, round(time.time() - t0, 2)))
+t0 = time.time()
+code, opl = curl('GET', API + '/plans?own=1', timeout=10)
+check('GET /api/plans?own=1 reads local plans fast with unreachable vendor',
+      code == 200 and isinstance(opl, list) and any(p.get('id') == 'ten' for p in opl) and time.time() - t0 < 8,
+      (code, opl, round(time.time() - t0, 2)))
+t0 = time.time()
+code, sv = curl('PUT', API + '/vendor', {'ship': SELF}, timeout=15)
+check('PUT /api/vendor switches to self fast while old vendor is unreachable',
+      code == 200 and dictish(sv).get('ok') is True and time.time() - t0 < 10,
+      (code, sv, round(time.time() - t0, 2)))
+ops_after = json.loads(raw('/client.json') or '{}').get('ops', {})
+check('old pending checkout op for unreachable vendor is dropped on switch',
+      dictish(qco).get('nonce') not in ops_after, ops_after)
+t0 = time.time()
+code, k2 = curl('POST', API + '/keys', {'name': 'after-unreachable'}, timeout=20)
+check('POST /api/keys mints quickly after switching away from unreachable vendor',
+      code == 200 and bool(dictish(k2).get('secret')) and time.time() - t0 < 15,
+      (code, k2, round(time.time() - t0, 2)))
+# a pending delete-account on a dead vendor must survive vendor switch AND not block minting on self
+curl('PUT', API + '/vendor', {'ship': '~zod'})
+settle(1)
+code, ddel = curl('POST', API + '/delete-account', timeout=60)
+dnonce = dictish(ddel).get('nonce', '')
+check('delete-account on unreachable ~zod queues 202', code == 202 and bool(dnonce), (code, ddel))
+curl('PUT', API + '/vendor', {'ship': SELF})
+settle(1)
+ops_del = json.loads(raw('/client.json') or '{}').get('ops', {})
+check('vendor-scoped delete op survives switch to self', dnonce in ops_del, ops_del)
+t0 = time.time()
+code, k3 = curl('POST', API + '/keys', {'name': 'with-dead-delete'}, timeout=20)
+check('POST /api/keys mints quickly despite pending delete-account on dead ~zod',
+      code == 200 and bool(dictish(k3).get('secret')) and time.time() - t0 < 15,
+      (code, k3, round(time.time() - t0, 2)))
+curl('DELETE', API + '/plans/ten')
+curl('PUT', API + '/catalog', [])
+curl('DELETE', API + '/providers/stub')
+curl('PUT', API + '/vendor', {'ship': ''})
+settle(2)
+
 broom()
 print()
 if fails:
