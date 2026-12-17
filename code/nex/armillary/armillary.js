@@ -1635,7 +1635,7 @@
         if (remote) {
           api('/account?history=1', sig).then(function (full) {
             if (!isCurrent() || typing() || dirty) return;
-            draw(myData(full));
+            draw(myData(full, full && full.history_ok === false ? 'unreachable' : ''));
           }).catch(function () {
             if (!isCurrent() || typing() || dirty) return;
             draw(myData(d, 'unreachable'));

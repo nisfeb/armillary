@@ -3818,7 +3818,7 @@
   ?~  vendor
     ::  a delete op names its vendor itself: it is sent, and its answer
     ::  read, whether or not this ship still has a vendor
-    ;<  queued=?  bind:m  client-deletes
+    ;<  queued=?  bind:m  (client-deletes began)
     ;<  after=(unit @p)  bind:m  (vendor-of 0)
     ?.  =(vendor after)  $
     ::  a ship with no vendor waits, but not forever: the prod that
@@ -3835,10 +3835,10 @@
   ;<  ~  bind:m  (client-pass u.vendor)
   ;<  after=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(vendor after)  $
-  ;<  queued=?  bind:m  client-deletes
+  ;<  queued=?  bind:m  (client-deletes began)
   ;<  after2=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(vendor after2)  $
-  ;<  fresh-op=?  bind:m  has-unsent-ops
+  ;<  fresh-op=?  bind:m  (has-unsent-ops began)
   ?:  fresh-op  $
   ;<  now=@da  bind:m  get-time:io
   ;<  ~  bind:m  (set-timer:io /tick (add now ?:(queued ~m1 ~m5)))
@@ -3846,6 +3846,7 @@
   ;<  ~  bind:m  (cancel-timer:io /tick)
   $
 ++  has-unsent-ops
+  |=  began=@da
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
@@ -3854,14 +3855,19 @@
   %-  pure:m
   %+  lien  ~(tap by om)
   |=  [n=@t j=json]
-  &(=('' (gs:arm j 'vendor')) !(gb:arm j 'sent'))
+  =/  at=(unit @da)  (gt:arm j 'at')
+  ?&  =('' (gs:arm j 'vendor'))
+      !(gb:arm j 'sent')
+      ?=(^ at)
+      (gte u.at began)
+  ==
 ::  +take-fresh-prod: the next poke that asks for more than the pass
 ::  that began at .began did. A prod sent before that pass began is
 ::  answered by it, since the pass sent every op queued by then and
 ::  read the view after. Without this, a waiting route's nudge every
 ::  third second queued pass after pass behind a slow vendor, and a new
-::  op waited for the one in flight. Anything else, a timer or a prod
-::  with no stamp, is fresh.
+::  op waited for the one in flight. Stray poke-acks and timer wakes
+::  other than /tick are skipped.
 ::
 ++  take-fresh-prod
   |=  began=@da
@@ -3870,6 +3876,10 @@
   ::  the client waits here between passes, so this is where what no
   ::  wait will take is dropped (+take-poke-quiet)
   ;<  [* =sage:tarball]  bind:m  take-poke-quiet
+  ?:  =([/ %poke-ack] p.sage)  (take-fresh-prod began)
+  ?:  =([/ %timer-wake] p.sage)
+    ?.  =(/tick !<(path q.sage))  (take-fresh-prod began)
+    (pure:m ~)
   =/  at=(unit @da)
     ?.  =([/ %json] p.sage)  ~
     =/  jon=(unit json)  (mole |.(!<(json q.sage)))
@@ -4016,6 +4026,7 @@
 ::  is dropped, with a ring row when the vendor refused.
 ::
 ++  client-deletes
+  |=  began=@da
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
@@ -4023,17 +4034,17 @@
   =/  om=(map @t json)  ?:(?=([%o *] ops) p.ops ~)
   =/  rows=(list [nonce=@t row=json])
     (skim ~(tap by om) |=([n=@t j=json] !=('' (gs:arm j 'vendor'))))
-  ;<  ~  bind:m  (delete-each rows)
+  ;<  ~  bind:m  (delete-each began rows)
   (pure:m ?=(^ rows))
 ++  delete-each
-  |=  rows=(list [nonce=@t row=json])
+  |=  [began=@da rows=(list [nonce=@t row=json])]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ?~  rows  (pure:m ~)
   =/  n=@t  nonce.i.rows
   =/  row=json  row.i.rows
   =/  vendor=(unit @p)  (slaw %p (gs:arm row 'vendor'))
-  ?~  vendor  (delete-each t.rows)
+  ?~  vendor  (delete-each began t.rows)
   ;<  now=@da  bind:m  get-time:io
   =/  at=(unit @da)  (gt:arm row 'at')
   ::  the vendor keeps a tombstone a day, so a delete unanswered for a
@@ -4050,25 +4061,22 @@
           ['why' s+'the vendor did not answer within a day; delete again']
           ['ship' s+(scot %p u.vendor)]
       ==
-    (delete-each t.rows)
+    (delete-each began t.rows)
   ;<  ~  bind:m
     ?:  (gb:arm row 'done')  (drop-answered n row)
-    ::  fire the resend without blocking 30s on its poke ack; the
-    ::  tombstone peek is the answer, and an abort prod for a different
-    ::  active vendor can cut the tombstone wait at once
+    ::  fire the resend without blocking 30s on its poke ack; cancel the
+    ::  unused timer immediately since nothing awaits that ack, and let
+    ::  the tombstone peek (interruptible by a vendor-scoped abort prod)
+    ::  collect the answer
     ;<  our=@p  bind:m  get-our:io
-    ;<  tw=(unit wire)  bind:m
-      =/  wn  (fiber:fiber:nexus ,(unit wire))
-      ?:  =(u.vendor our)
-        ;<  *  bind:wn  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] (gj:arm row 'payload')])
-        (pure:wn ~)
-      ;<  ws=[w=wire tw=wire]  bind:wn
-        (remote-poke-fire u.vendor [%& armillary-instance:arm %'inbox.sig'] (gj:arm row 'payload'))
-      (pure:wn `tw.ws)
-    ;<  got=(unit json)  bind:m  (peek-tombstone u.vendor n)
     ;<  ~  bind:m
-      ?~  tw  (pure:(fiber:fiber:nexus ,~) ~)
-      (cancel-timer:io u.tw)
+      ?:  =(u.vendor our)
+        ;<  *  bind:m  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] (gj:arm row 'payload')])
+        (pure:m ~)
+      ;<  ws=[w=wire tw=wire]  bind:m
+        (remote-poke-fire u.vendor [%& armillary-instance:arm %'inbox.sig'] (gj:arm row 'payload'))
+      (cancel-timer:io tw.ws)
+    ;<  got=(unit json)  bind:m  (peek-tombstone u.vendor n)
     ?~  got  (pure:(fiber:fiber:nexus ,~) ~)
     %+  poke-writer  0
     %-  pairs:enjs:format
@@ -4077,9 +4085,9 @@
         ['deleted' b+(gb:arm u.got 'deleted')]
         ['why' s+(gs:arm u.got 'why')]
     ==
-  ;<  fresh-op=?  bind:m  has-unsent-ops
+  ;<  fresh-op=?  bind:m  (has-unsent-ops began)
   ?:  fresh-op  (pure:m ~)
-  (delete-each t.rows)
+  (delete-each began t.rows)
 ::  +peek-tombstone: a delete op's answer on the vendor, or ~ while
 ::  there is none. Our own ship is read locally.
 ::
@@ -6157,6 +6165,7 @@
   =/  road=road:tarball
     [%& %& (weld armillary-instance:arm (acct-dir our)) %'history.json']
   ;<  vw=(unit view:nexus)  bind:m  (peek-remote-wait u.vendor road)
+  =.  base  (~(put by base) 'history_ok' b+?=(^ vw))
   =/  hist=(unit json)  ?.(?=([~ %file *] vw) ~ (sang-json sang.u.vw))
   =?  base  ?=([~ %o *] hist)
     (~(gas by base) ~[['ledger' (gj:arm u.hist 'ledger')] ['daily' (gj:arm u.hist 'daily')]])
