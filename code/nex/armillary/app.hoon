@@ -8434,8 +8434,9 @@
   ;<  bj=json  bind:m  (read-json (rf 0 / %'topup-budget.json'))
   =/  cap  (check-topup-budget:arm bj amt idem now)
   ?:  ?=(%| -.cap)
+    =/  ccode=@ud  ?:(=('idempotency_key: reused with a different amount' p.cap) 409 429)
     =/  den=json
-      (pairs:enjs:format ~[['ok' b+|] ['code' (en-num:arm 429)] ['why' s+p.cap]])
+      (pairs:enjs:format ~[['ok' b+|] ['code' (en-num:arm ccode)] ['why' s+p.cap]])
     =/  next=json
       %-  pairs:enjs:format
       :~  ['owner' s+'']

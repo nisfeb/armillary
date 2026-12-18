@@ -1423,8 +1423,17 @@
   var topupBusy = false;
   var pendingTopupIdem = null;
   var armedPreset = null;
+  var lastSeenBalance = null;
   var TOPUP_IDEM_KEY = 'armillary-topup-idem';
   var TOPUP_IDEM_TTL_MS = 10 * 60000;
+  function noteBalance(bal) {
+    var n = Number(bal);
+    if (!isFinite(n)) return;
+    if (lastSeenBalance !== null && n > lastSeenBalance) {
+      writeStoredIdem(null);
+    }
+    lastSeenBalance = n;
+  }
   function clearArmedPreset() {
     if (!armedPreset) return;
     if (armedPreset.btn) {
@@ -1635,6 +1644,7 @@
     (function round() {
       checking = Date.now(); show();
       api('/account?fresh=1').then(function (d) {
+        if (d && d.balance !== undefined) noteBalance(d.balance);
         checking = 0; last = Date.now(); waiting = '';
         var w = watched(), rows = d.checkouts || {}, said = '', cls = '';
         Object.keys(w).forEach(function (n) {
@@ -1801,6 +1811,7 @@
     if (r.name === 'my-account') {
       p = api('/account', sig).then(function (d) {
         if (!isCurrent()) return;
+        if (d && d.balance !== undefined) noteBalance(d.balance);
         var vendor = (d && d.vendor) || '';
         if (vendor !== myVendor) myPlans = [];
         draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
@@ -2195,6 +2206,7 @@
       ]).then(function (xs) {
         stopRead();
         var dd = xs[0];
+        if (dd && dd.balance !== undefined) noteBalance(dd.balance);
         var gotVendor = (dd && dd.vendor) || '';
         if (gotVendor !== myVendor || gotVendor !== refreshVendor) return;
         myPlans = xs[1] || [];

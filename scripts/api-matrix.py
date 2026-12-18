@@ -1415,6 +1415,13 @@ check('GET /api/usage?fresh=1 reports configured self vendor and linked card',
 # idempotency_key is required for stored-card top-up
 code, r_noidem = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'wait': False})
 check('POST /api/topup without idempotency_key is 400', code == 400, (code, r_noidem))
+# charge-time live-mode check refuses a previously saved loopback URL with 409
+settings(mode='live', stripe_key='', stripe_webhook_secret='', btcpay_key='', btcpay_webhook_secret='')
+settle()
+code, r_live_loop = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_live_loop', 'wait': False})
+check('POST /api/topup refuses loopback host-billing URL in live mode with 409', code == 409, (code, r_live_loop))
+settings(mode='stub')
+settle()
 # paid + idempotent replay returns same charge_id
 code, r_paid = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_paid_1', 'wait': False})
 cid1 = dictish(r_paid).get('charge_id', '')
@@ -1423,6 +1430,8 @@ check('POST /api/topup stored-card paid returns 200 with charge_id',
 code, r_paid2 = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_paid_1', 'wait': False})
 check('retrying with the same idempotency_key replays charge_id',
       code == 200 and dictish(r_paid2).get('charge_id') == cid1, (code, r_paid2))
+code, r_diff = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 10000000, 'idempotency_key': 'gate_paid_1', 'wait': False})
+check('reusing an idempotency_key with a different amount is 409', code == 409, (code, r_diff))
 # pending outcome is 202 ambiguous without fallback
 curl('POST', HB_STUB + '/stub/mode', {'mode': 'pending'}, jar=None)
 code, r_pend = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_pend_1', 'wait': False})

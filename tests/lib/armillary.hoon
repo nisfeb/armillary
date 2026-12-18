@@ -1759,9 +1759,16 @@
   =/  b2=json  (reserve-topup-budget:arm b1 500.000.000 'k2' (add t0 ~h1))
   =/  b-over   (check-topup-budget:arm b2 1.000.000 'k3' (add t0 ~h2))
   =/  b-retry  (check-topup-budget:arm b2 500.000.000 'k2' (add t0 ~h2))
+  =/  b-diff   (check-topup-budget:arm b2 10.000.000 'k2' (add t0 ~h2))
   =/  b-rel    (release-topup-budget:arm b2 'k2' (add t0 ~h2))
   =/  b-after  (check-topup-budget:arm b-rel 500.000.000 'k3' (add t0 ~h2))
   =/  b-exp    (check-topup-budget:arm b2 500.000.000 'k3' (add t0 ~d2))
+  ::  10-charge rolling 24h count cap
+  =/  b10=json
+    %+  roll  `(list @t)`~['c1' 'c2' 'c3' 'c4' 'c5' 'c6' 'c7' 'c8' 'c9' 'c10']
+    |=  [k=@t acc=json]
+    (reserve-topup-budget:arm acc 1.000.000 k t0)
+  =/  b-cnt    (check-topup-budget:arm b10 1.000.000 'c11' (add t0 ~h1))
   ;:  weld
     (expect !>((taken r1)))
     (expect !>((taken r2)))
@@ -1783,10 +1790,16 @@
     (expect-eq !>([%refused 502 'Upstream timeout' &]) !>(p-500))
     (expect !>(?=(%refused -.p-0)))
     (expect !>(?:(?=(%refused -.p-0) ambiguous.p-0 |)))
-    ::  daily cap blocks $1,001 in 24h, allows idempotent retry, release, and 24h expiry
+    ::  daily cap blocks $1,001 in 24h, blocks 11th charge, blocks key+amount mismatch,
+    ::  allows same-amount retry, release, and 24h expiry
     (expect !>((refused b-over)))
     (expect !>((taken b-retry)))
+    (expect !>((refused b-diff)))
+    (expect !>((refused b-cnt)))
     (expect !>((taken b-after)))
     (expect !>((taken b-exp)))
+    ::  clip-cord does not split multi-byte UTF-8 characters (bullet is 3 bytes)
+    (expect-eq !>('a') !>((clip-cord:arm 'a•b' 2)))
+    (expect-eq !>('a•') !>((clip-cord:arm 'a•b' 4)))
   ==
 --

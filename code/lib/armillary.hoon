@@ -3141,12 +3141,23 @@
 ++  min-stored-card-micro  1.000.000           ::  $1.00 minimum stored-card top-up
 ++  max-topup-daily-micro  1.000.000.000       ::  $1,000.00 rolling 24h stored-card cap
 ++  max-topup-daily-count  10                  ::  at most 10 stored-card charges per 24h
-::  +clip-cord: truncate a cord safely to at most .cap UTF-8 characters.
+::  +clip-cord: truncate a cord to at most .cap UTF-8 bytes without
+::  splitting a multi-byte UTF-8 sequence.
 ::
 ++  clip-cord
   |=  [t=@t cap=@ud]
   ^-  @t
-  (crip (scag cap (trip t)))
+  ?:  (lte (met 3 t) cap)  t
+  =/  tap=tape  (scag cap (trip t))
+  ::  if the cut fell mid-sequence (next byte is a UTF-8 continuation
+  ::  byte 0x80..0xbf), trim trailing continuation bytes and their lead byte
+  =/  nxt=@  (cut 3 [cap 1] t)
+  ?.  =(0x80 (dis nxt 0xc0))  (crip tap)
+  =/  rev=tape  (flop tap)
+  |-  ^-  @t
+  ?~  rev  ''
+  ?:  =(0x80 (dis i.rev 0xc0))  $(rev t.rev)
+  (crip (flop t.rev))
 ::  +$  host-billing: link to a hosting provider (e.g. Infinitum Systems)
 ::  that can charge the customer's stored payment method in situ. The
 ::  bearer token stays on this ship and is never returned in cleartext.
@@ -3757,8 +3768,10 @@
   |=  [doc=json amount=@ud idem=@t now=@da]
   ^-  (each ~ @t)
   =/  rows=(list json)  (prune-topup-budget doc now)
-  ?:  (lien rows |=(r=json =(idem (gs r 'idem'))))
-    [%& ~]
+  =/  same=(list json)  (skim rows |=(r=json =(idem (gs r 'idem'))))
+  ?^  same
+    ?:  =(amount (gn i.same 'amount'))  [%& ~]
+    [%| 'idempotency_key: reused with a different amount']
   ?:  (gte (lent rows) max-topup-daily-count)
     [%| 'daily stored-card top-up count limit reached']
   =/  spent=@ud

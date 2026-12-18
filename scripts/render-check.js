@@ -225,8 +225,11 @@ wUnlinked.topup.stored_card.linked = false;
 var popFallback = w.renderPopover(wUnlinked, { rail: 'stripe', statusText: 'Declined', statusTone: 'bad', fallbackAmount: 5000000 });
 is(popFallback.indexOf('Saved card') < 0 && popFallback.indexOf('Top up') > 0 && popFallback.indexOf('data-armw-fallback="5000000"') > 0,
   'widget popover falls back to Stripe checkout rail and renders fallback CTA on decline');
-is(popLinked.indexOf('role="tab"') > 0 && popLinked.indexOf('aria-selected="true"') > 0,
-  'widget rail selector carries ARIA tab roles and selected state');
+is(popLinked.indexOf('role="group"') > 0 && popLinked.indexOf('aria-pressed="true"') > 0,
+  'widget rail selector carries ARIA group role and pressed state');
+var popArmed = w.renderPopover(wSample, { rail: 'stored-card', armedPreset: 10000000 });
+is(popArmed.indexOf('armw-preset armed') > 0 && popArmed.indexOf('Charge $10.00?') > 0,
+  'widget popover arms saved-card preset for two-click confirmation');
 var errBadge = w.renderBadge(null, { loadError: true });
 is(errBadge.indexOf('Billing unavailable') > 0 && errBadge.indexOf('data-armw-retry="1"') > 0 && errBadge.indexOf('Set up AI') < 0,
   'widget shows error state instead of setup prompt when usage fetch fails');
@@ -245,8 +248,8 @@ is(widgetSrc.indexOf('ev._armwInside') > 0 && widgetSrc.indexOf('composedPath') 
   'widget protects in-popover clicks from closing the popover on re-render');
 is(widgetSrc.indexOf('!err.data.ambiguous') > 0 && widgetSrc.indexOf('nextIdemKey') > 0 && widgetSrc.indexOf('IDEM_TTL_MS') > 0 && widgetSrc.indexOf('armillary-topup-idem') > 0,
   'widget guards fallback against ambiguous failures and shares localStorage idempotency keys');
-is(widgetSrc.indexOf('container.__armw') > 0 && widgetSrc.indexOf('armw-sr-live') > 0,
-  'widget cleans up prior mounts and keeps a persistent aria-live region');
+is(widgetSrc.indexOf('container.__armw') > 0 && widgetSrc.indexOf('armw-sr-live') > 0 && widgetSrc.indexOf('armedPreset') > 0 && widgetSrc.indexOf('closePopover') > 0,
+  'widget cleans up prior mounts, keeps a persistent aria-live region, confirms saved-card presets, and restores toggle focus');
 is(jsSrc.indexOf('var topupBusy') > 0 && jsSrc.indexOf('!e.data.ambiguous') > 0 && jsSrc.indexOf('nextTopupIdem') > 0 && jsSrc.indexOf('TOPUP_IDEM_TTL_MS') > 0 && jsSrc.indexOf('armillary-topup-idem') > 0,
   'armillary.js guards concurrent top-ups, shares localStorage idempotency keys, and suppresses fallback on ambiguous errors');
 is(jsSrc.indexOf('grubbery-theme-sync') > 0 && jsSrc.indexOf('/grubbery/tiles/launcher') > 0 && jsSrc.indexOf('armedPreset') > 0,

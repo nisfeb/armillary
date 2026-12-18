@@ -171,23 +171,24 @@
       if (sc.card_hint) cardDesc += ' · ' + sc.card_hint;
       out += '<div class="armw-rail-row">';
       out += '<div class="armw-saved-badge"><span class="armw-dot is-ok" aria-hidden="true"></span><span>' + esc(cardDesc) + '</span></div>';
-      out += '<div class="armw-rail-tabs" role="tablist" aria-label="Payment method">';
-      out += '<button type="button" role="tab" aria-selected="' + (rail === 'stored-card' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'stored-card' ? ' active' : '') + '" data-armw-rail="stored-card" data-armw-focus="rail-stored-card">Saved card</button>';
-      out += '<button type="button" role="tab" aria-selected="' + (rail === 'stripe' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'stripe' ? ' active' : '') + '" data-armw-rail="stripe" data-armw-focus="rail-stripe">Checkout</button>';
-      out += '<button type="button" role="tab" aria-selected="' + (rail === 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay" data-armw-focus="rail-btcpay">Bitcoin</button>';
+      out += '<div class="armw-rail-tabs" role="group" aria-label="Payment method">';
+      out += '<button type="button" aria-pressed="' + (rail === 'stored-card' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'stored-card' ? ' active' : '') + '" data-armw-rail="stored-card" data-armw-focus="rail-stored-card">Saved card</button>';
+      out += '<button type="button" aria-pressed="' + (rail === 'stripe' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'stripe' ? ' active' : '') + '" data-armw-rail="stripe" data-armw-focus="rail-stripe">Checkout</button>';
+      out += '<button type="button" aria-pressed="' + (rail === 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay" data-armw-focus="rail-btcpay">Bitcoin</button>';
       out += '</div></div>';
     } else {
-      out += '<div class="armw-rail-row"><span class="armw-rail-label">Payment method</span><div class="armw-rail-tabs" role="tablist" aria-label="Payment method">';
-      out += '<button type="button" role="tab" aria-selected="' + (rail !== 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail !== 'btcpay' ? ' active' : '') + '" data-armw-rail="stripe" data-armw-focus="rail-stripe">Card</button>';
-      out += '<button type="button" role="tab" aria-selected="' + (rail === 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay" data-armw-focus="rail-btcpay">Bitcoin</button>';
+      out += '<div class="armw-rail-row"><span class="armw-rail-label">Payment method</span><div class="armw-rail-tabs" role="group" aria-label="Payment method">';
+      out += '<button type="button" aria-pressed="' + (rail !== 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail !== 'btcpay' ? ' active' : '') + '" data-armw-rail="stripe" data-armw-focus="rail-stripe">Card</button>';
+      out += '<button type="button" aria-pressed="' + (rail === 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay" data-armw-focus="rail-btcpay">Bitcoin</button>';
       out += '</div></div>';
     }
 
     out += '<div class="armw-presets">';
     presets.forEach(function (amt) {
       var lbl = formatUsd(amt, false);
-      out += '<button type="button" class="armw-preset" data-armw-preset="' + esc(amt) + '" data-armw-focus="preset-' + esc(amt) + '"' + (busy ? ' disabled' : '') + '>' +
-        esc(lbl) + '</button>';
+      var armed = (rail === 'stored-card' && Number(st.armedPreset || 0) === Number(amt));
+      out += '<button type="button" class="armw-preset' + (armed ? ' armed' : '') + '" data-armw-preset="' + esc(amt) + '" data-armw-focus="preset-' + esc(amt) + '"' + (busy ? ' disabled' : '') + '>' +
+        esc(armed ? ('Charge ' + lbl + '?') : lbl) + '</button>';
     });
     out += '</div>';
 
@@ -258,6 +259,7 @@
       '.armw-presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;}',
       '.armw-preset{appearance:none;border:1px solid var(--border-strong,rgba(20,22,28,.16));background:var(--surface,#ffffff);color:var(--text,#14161c);font:inherit;font-size:13px;font-weight:600;padding:7px 8px;border-radius:10px;cursor:pointer;font-variant-numeric:tabular-nums;}',
       '.armw-preset:hover:not(:disabled){border-color:var(--accent-border,rgba(91,70,196,.24));background:var(--accent-soft,rgba(91,70,196,.09));color:var(--accent,#5b46c4);}',
+      '.armw-preset.armed{border-color:var(--accent,#5b46c4);background:var(--accent,#5b46c4);color:var(--on-accent,#ffffff);}',
       '.armw-preset:disabled{opacity:.5;cursor:default;}',
       '.armw-form{display:flex;gap:6px;align-items:center;}',
       '.armw-amt-box{display:flex;align-items:center;gap:4px;flex:1;min-width:0;padding:0 9px;border:1px solid var(--border-strong,rgba(20,22,28,.16));border-radius:10px;background:var(--surface,#ffffff);color:var(--text-muted,#8a919e);font-family:var(--font-mono,monospace);font-size:13px;}',
@@ -416,6 +418,7 @@
       busy: false,
       loadError: false,
       rail: '',
+      armedPreset: 0,
       amountText: '',
       statusText: '',
       statusHtml: '',
@@ -468,10 +471,16 @@
     function refresh(fresh) {
       return getUsage({ fresh: !!fresh }).then(function (d) {
         if (destroyed) return d;
+        var prevBal = data ? Number(data.balance || 0) : null;
         state.loadError = false;
         data = d;
-        if (!state.rail) {
-          state.rail = (d.topup && d.topup.stored_card && d.topup.stored_card.linked) ? 'stored-card' : 'stripe';
+        if (prevBal !== null && Number(d.balance || 0) > prevBal) {
+          writeSharedIdem(null);
+        }
+        var isLinked = !!(d.topup && d.topup.stored_card && d.topup.stored_card.linked);
+        if (!state.rail || (state.rail === 'stored-card' && !isLinked)) {
+          state.rail = isLinked ? 'stored-card' : 'stripe';
+          state.armedPreset = 0;
         }
         draw();
         notifyUsage(d);
@@ -497,6 +506,7 @@
           draw();
           notifyUsage(d);
           if (Number(d.balance || 0) > baseBal) {
+            writeSharedIdem(null);
             state.statusText = 'Balance updated: ' + (d.balance_text || formatUsd(d.balance, !!d.free));
             state.statusHtml = '';
             state.statusTone = 'ok';
@@ -600,10 +610,21 @@
       });
     }
 
+    function closePopover(restoreFocus) {
+      state.open = false;
+      state.armedPreset = 0;
+      draw();
+      if (restoreFocus) {
+        var trig = bodyEl.querySelector('[data-armw-focus="toggle"]');
+        if (trig && trig.focus) trig.focus();
+      }
+    }
+
     function onInput(ev) {
       var el = ev.target;
       if (el && el.name === 'amount' && root.contains(el)) {
         state.amountText = el.value;
+        if (state.armedPreset) { state.armedPreset = 0; draw(); }
       }
     }
 
@@ -614,22 +635,41 @@
       var d = btn.dataset;
       if (d.armwToggle) {
         state.open = !state.open;
+        state.armedPreset = 0;
         draw();
         if (state.open) refresh(false);
       } else if (d.armwRetry) {
         state.loadError = false;
         refresh(true);
       } else if (d.armwClose) {
-        state.open = false;
-        draw();
+        closePopover(true);
       } else if (d.armwRail) {
         state.rail = d.armwRail;
+        state.armedPreset = 0;
         state.fallbackAmount = 0;
         draw();
       } else if (d.armwPreset) {
-        runTopUp(Number(d.armwPreset));
+        var pamt = Number(d.armwPreset);
+        var linked = !!(data && data.topup && data.topup.stored_card && data.topup.stored_card.linked);
+        var curRail = state.rail || (linked ? 'stored-card' : 'stripe');
+        if (curRail === 'stored-card') {
+          if (state.armedPreset === pamt) {
+            state.armedPreset = 0;
+            runTopUp(pamt);
+          } else {
+            state.armedPreset = pamt;
+            state.statusTone = '';
+            state.statusHtml = '';
+            state.statusText = 'Click again to charge ' + formatUsd(pamt, false) + ' to your saved card.';
+            draw();
+          }
+        } else {
+          state.armedPreset = 0;
+          runTopUp(pamt);
+        }
       } else if (d.armwFallback) {
         state.rail = 'stripe';
+        state.armedPreset = 0;
         runTopUp(Number(d.armwFallback), 'stripe');
       }
     }
@@ -638,6 +678,7 @@
       var form = ev.target.closest && ev.target.closest('form[data-armw-form]');
       if (!form || !root.contains(form)) return;
       ev.preventDefault();
+      state.armedPreset = 0;
       var inp = form.querySelector('input[name="amount"]');
       var micro = parseDollarsToMicro(inp ? inp.value : '');
       if (!micro) {
@@ -655,14 +696,12 @@
       if (ev._armwInside) return;
       if (typeof ev.composedPath === 'function' && ev.composedPath().indexOf(root) >= 0) return;
       if (root.contains(ev.target)) return;
-      state.open = false;
-      draw();
+      closePopover(false);
     }
 
     function onKey(ev) {
       if (ev.key === 'Escape' && state.open) {
-        state.open = false;
-        draw();
+        closePopover(true);
       }
     }
 
