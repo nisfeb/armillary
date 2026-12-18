@@ -222,3 +222,17 @@ Without a public URL the return page still proves the whole flow: it verifies th
 `scripts/fake-btcpay.py PORT SECRET SHIP_URL` stands in for BTCPay: the two Greenfield invoice routes, the status route that marks one invalid or settled, and a checkout page with three buttons. `POST /stub/pay/<id>` settles an invoice the way Lightning does, `POST /stub/processing/<id>` marks it seen the way a chain payment does, `POST /stub/expire/<id>` expires it, `POST /stub/settle-quietly/<id>` settles it without sending the webhook, and `GET /stub/state` dumps the store. It signs its webhooks with SECRET, or posts them unsigned when SECRET is `-`.
 
 `api-matrix.py` and `ship-matrix.py` both run against it. `live-matrix.py` is the run by hand, against a real store, with `BTCPAY_URL`, `BTCPAY_STORE` and `BTCPAY_KEY` in the environment; it prints the invoice url for a person to pay from a testnet wallet and then polls the customer's balance for half an hour.
+
+## In-situ stored-card top-ups (host billing)
+
+A hosted ship (for example one hosted on Infinitum Systems) can link a stored-card billing endpoint through `PUT /apps/armillary/api/host-billing` with a public `https://` URL (loopback `http://` is permitted only while the ship is in `stub` mode for local testing) and a bearer token. The token stays on the customer ship in `/host-billing.json`, is masked on every read, and is cleared if the URL changes without supplying a new token.
+
+When the owner triggers `POST /apps/armillary/api/topup` with `rail: "stored-card"` (or `rail: "auto"` while linked with an eligible dollar amount), Armillary requires an `idempotency_key`, acquires the single-writer `/topup-lock.json` lock, enforces a rolling 24-hour cap in `/topup-budget.json` ($1,000 and 10 charges per 24 hours), and posts `{ship, vendor, amount_micro, amount_cents, currency, plan, idempotency_key}` with `Authorization: Bearer <token>` and `Idempotency-Key` to the host billing endpoint.
+
+### Settlement contract
+
+Armillary on the customer ship never credits its own balance locally. After the host billing backend (Infinitum Systems) charges the customer's stored card, the backend settles the credit on the named `vendor` ship (either via the vendor's Stripe webhook or the vendor owner's `POST /apps/armillary/api/accounts/<ship>/credit` route) before or right after answering `status: "paid"`. Armillary immediately nudges `client.sig` to refresh `view.json` from the vendor so the updated balance lands in seconds, and returns `balance_stale: true` if the vendor ledger has not yet reflected the credit within the short wait window.
+
+Only explicit non-ambiguous responses (`409`/`404`/`412`/`422` with a fallback code, `402` decline, `400`, or `401`/`403` token rejection) release the budget reservation and permit checkout fallback. Timeouts, `5xx`, `pending`, and `requires_action` responses preserve the client's shared `localStorage` idempotency key and suppress automatic checkout fallback so retries never double-charge.
+
+`scripts/fake-host-billing.py PORT` stands in for the host billing endpoint during `api-matrix.py` (port `3414` via `scripts/dev-stubs.sh up`).

@@ -734,7 +734,7 @@
       '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="' + esc(label) + '">';
     vals.forEach(function (v, i) {
       var h = max ? Math.max(v ? 1.5 : 0, v / max * H) : 0;
-      out += '<rect x="' + (i * (bw + gap)).toFixed(2) + '" y="' + (H - h).toFixed(2) + '" width="' + bw.toFixed(2) +
+      out += '<rect rx="2.5" x="' + (i * (bw + gap)).toFixed(2) + '" y="' + (H - h).toFixed(2) + '" width="' + bw.toFixed(2) +
         '" height="' + h.toFixed(2) + '"><title>' + esc(series[i].day + ': ' + fmt(v)) + '</title></rect>';
     });
     var first = series && series.length ? series[0].day : '', last = series && series.length ? series[series.length - 1].day : '';
@@ -792,7 +792,7 @@
     out += '<div class="card"><h2>The last 30 days</h2><div class="stats">' +
       stat(money$(sumOf(s, 'spent', 30)), 'spent') + stat(sumOf(s, 'requests', 30), 'requests') +
       (tok ? stat(tokens(sumOf(s, 'in', 30) + sumOf(s, 'out', 30)), 'tokens') : '') + stat(money$(sumOf(s, 'credited', 30)), 'credited') + '</div></div>';
-    out += '<div class="card"><h2>Ahead</h2><div class="stats">' +
+    out += '<div class="card"><h2>Ahead</h2>' + usageGauge(d) + '<div class="stats">' +
       stat(money$(bal), 'balance now') + stat(money$(rate), 'a day lately') + stat(money$(rate * 30), 'the next 30 days at that rate') +
       stat(run.n, run.l) + '</div>' +
       '<p class="muted">"Lately" is the average of the last seven whole days, or of the last thirty when the week was idle.</p>';
@@ -947,11 +947,15 @@
     var tok = rows.some(hasTokens);
     var out = thead(['At', 'Kind', { name: 'Amount', num: true }, 'Model'].concat(tok ? [{ name: 'Tokens', num: true }] : [], ['Ref']));
     rows.forEach(function (r) {
+      var k = String(r.kind || '');
+      var kcls = k === 'credit' ? 'kind-credit' : (k === 'refund' ? 'kind-refund' : 'kind-debit');
+      var amtPrefix = k === 'credit' ? '+$' : (k === 'debit' ? '-$' : '$');
+      var amtCls = k === 'credit' ? 'pos' : '';
       out += '<tr>' +
         cell('At', fmtTime(r.at)) +
-        cell('Kind', esc(r.kind)) +
-        cell('Amount', esc(dollars(r.amount)), 'num') +
-        cell('Model', esc(r.model)) +
+        cell('Kind', '<span class="badge ' + kcls + '">' + esc(k) + '</span>') +
+        cell('Amount', '<span class="' + amtCls + '">' + amtPrefix + esc(dollars(r.amount)) + '</span>', 'num') +
+        cell('Model', r.model ? '<code>' + esc(r.model) + '</code>' : '') +
         (tok ? cell('Tokens', tokenCell(r), 'num') : '') +
         cell('Ref', '<code>' + esc(r.ref) + '</code>') +
         '</tr>';
@@ -1039,22 +1043,101 @@
       var m = r.model || (r.mode === 'lease' ? 'lease' : 'other');
       by[m] = (by[m] || 0) + (r.amount || 0);
     });
-    u.floor = (rows || []).length >= 50;
+    var list = rows || [];
+    var oldestAt = list.length ? (Date.parse(list[list.length - 1].at || '') || 0) : 0;
+    u.floor = list.length >= 50 || (list.length >= 20 && oldestAt >= month);
     u.models = Object.keys(by).map(function (m) { return { model: m, amount: by[m] }; })
       .sort(function (a, b) { return b.amount - a.amount; }).slice(0, 5);
     return u;
+  }
+  // +usageGaugeData: simple remaining-credit gauge matching the backend
+  // /api/usage formula so Armillary and Grubbery's Ask Jake agree.
+  function usageGaugeData(d, now) {
+    d = d || {};
+    var u = usage((d && d.ledger) || [], now);
+    var bal = Number(d.balance || 0);
+    var remaining = bal > 0 ? bal : 0;
+    var hasU30 = !!(d.usage_30d && typeof d.usage_30d === 'object' && d.usage_30d.spent !== undefined);
+    var hasDaily = !!(d.daily && Array.isArray(d.daily.series) && d.daily.series.length);
+    var spent30 = hasU30 ? Number(d.usage_30d.spent || 0)
+      : hasDaily ? sumOf(d.daily.series, 'spent', 30)
+      : u.month;
+    var tokens30 = hasU30 ? Number(d.usage_30d.tokens !== undefined ? d.usage_30d.tokens : ((d.usage_30d['in'] || 0) + (d.usage_30d.out || 0)))
+      : hasDaily ? (sumOf(d.daily.series, 'in', 30) + sumOf(d.daily.series, 'out', 30))
+      : u.tokens;
+    var floor = (hasU30 || hasDaily) ? false : u.floor;
+    var credited = u.credited;
+    var reference = remaining + spent30;
+    var free = !!d.free;
+    var closed = !!d.closed;
+    var configured = d.vendor === undefined ? true : !!d.vendor;
+    var percent = free ? 100
+      : (!configured || closed || remaining <= 0) ? 0
+      : reference <= 0 ? 100
+      : Math.max(1, Math.min(100, Math.round((remaining * 100) / reference)));
+    var tone = free ? 'free'
+      : !configured ? 'unconfigured'
+      : closed ? 'closed'
+      : remaining <= 0 ? 'empty'
+      : (remaining < 1000000 || percent <= 20) ? 'low'
+      : 'ok';
+    var statusLabel = free ? 'Free · self-hosted'
+      : !configured ? 'Not set up'
+      : closed ? 'Closed'
+      : remaining <= 0 ? 'Empty'
+      : tone === 'low' ? 'Low balance'
+      : 'Healthy';
+    var l = d.lease;
+    var leaseText = '';
+    if (l && Number(l.limit || 0) > 0) {
+      leaseText = 'Direct lease: $' + dollars(l.usage) + ' spent of $' + dollars(l.limit) + ' cap' +
+        (l.disabled ? ' (paused until top-up)' : '');
+    }
+    return {
+      percent: percent,
+      remaining: remaining,
+      spent30: spent30,
+      credited: credited,
+      reference: reference,
+      tokens30: tokens30,
+      floor: floor,
+      tone: tone,
+      statusLabel: statusLabel,
+      leaseText: leaseText,
+    };
+  }
+  function usageGauge(d, now) {
+    var g = usageGaugeData(d, now);
+    var cls = 'is-' + g.tone;
+    var leftText = g.tone === 'free'
+      ? 'Unlimited local credits'
+      : (g.remaining > 0 ? '$' + dollars(g.remaining) + ' remaining' : 'Balance empty');
+    var rightText = '$' + dollars(g.spent30) + (g.floor ? '+' : '') + ' used (30d)' +
+      (g.tokens30 ? ' · ' + tokens(g.tokens30) + ' tokens' : '');
+    return '<div class="gauge-panel">' +
+      '<div class="gauge-head"><span class="gauge-title">Credit gauge</span>' +
+      '<span class="gauge-pct">' + esc(g.tone === 'free' ? 'Unlimited' : (g.percent + '% left')) + '</span></div>' +
+      '<div class="gauge-track" role="meter" aria-label="Remaining AI credit" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + g.percent + '">' +
+      '<div class="gauge-fill ' + cls + '" style="width:' + g.percent + '%"></div></div>' +
+      '<div class="gauge-foot"><span>' + esc(leftText) + '</span><span>' + esc(rightText) + '</span></div>' +
+      (g.leaseText ? '<div class="gauge-lease">' + esc(g.leaseText) + '</div>' : '') +
+      '</div>';
   }
   function usageCard(d, now) {
     var u = usage((d && d.ledger) || [], now);
     var out = '<div class="card"><h2>Usage</h2><div class="stats">' +
       '<div><span class="n">$' + esc(dollars(u.month)) + (u.floor ? '+' : '') + '</span><span class="l">spent, last 30 days</span></div>' +
       '<div><span class="n">' + u.charges + (u.floor ? '+' : '') + '</span><span class="l">requests</span></div>' +
-      (u.tokens ? '<div><span class="n">' + esc(String(u.tokens)) + (u.floor ? '+' : '') + '</span><span class="l">tokens</span></div>' : '') +
+      (u.tokens ? '<div><span class="n">' + esc(tokens(u.tokens)) + (u.floor ? '+' : '') + '</span><span class="l">tokens</span></div>' : '') +
       '</div>';
     if (u.models.length) {
-      out += thead(['Model', { name: 'Spent', num: true }]);
+      var maxAmt = u.models[0].amount || 1;
+      out += thead(['Model', 'Share', { name: 'Spent', num: true }]);
       u.models.forEach(function (m) {
-        out += '<tr>' + cell('Model', '<code>' + esc(m.model) + '</code>') +
+        var pct = Math.max(4, Math.round((m.amount / maxAmt) * 100));
+        out += '<tr>' +
+          cell('Model', '<code>' + esc(m.model) + '</code>') +
+          cell('Share', '<div class="model-bar-wrap"><div class="model-bar-track"><div class="model-bar-fill" style="width:' + pct + '%"></div></div></div>') +
           cell('Spent', '$' + esc(dollars(m.amount)), 'num') + '</tr>';
       });
       out += '</tbody></table>';
@@ -1091,48 +1174,88 @@
       '<p>Reins is installed on this ship (' + esc(sum) + '). Use your Reins models for this ship\'s own free inference with no API keys or per-token billing.</p>' +
       '<button data-use-reins="1">Use Reins models</button></div>';
   }
-  function myAccount(d, plans, reins, provs, cat) {
-    reins = reins || myReins;
-    var vendor = (d && d.vendor) || '';
-    myVendor = vendor;
-    var out = '<h1>Account</h1>' +
-      '<div class="card"><h2>Vendor</h2><p>' +
+  function vendorCard(d, vendor) {
+    return '<div class="card"><h2>Vendor connection</h2><p>' +
       (vendor ? '<code>' + esc(vendor) + '</code>' : '<span class="muted">none set</span>') +
-      (vendor && d.stale !== undefined ? ' <span class="muted">read ' + esc(d.stale) + 's ago</span>' : '') +
+      (vendor && d && d.stale !== undefined ? ' <span class="muted">read ' + esc(d.stale) + 's ago</span>' : '') +
       '</p><div class="inline">' +
-      '<div class="field"><label for="v-ship">Set vendor</label>' +
+      '<div class="field"><label for="v-ship">Vendor ship</label>' +
       '<input id="v-ship" value="' + esc(vendor) + '" placeholder="~wex"></div>' +
       '<div class="field"><label>&nbsp;</label><button data-set-vendor="1">Save</button>' +
       '<button data-refresh-view="1">Refresh</button></div></div></div>';
-    if (!vendor) return out + reinsAccountCard(d, reins, provs, cat) +
-      '<p class="muted">Name a vendor ship above to open an account on it. Talon sets this for you when you add the Armillary provider.</p>' +
-      '<p class="muted">Running a service of your own instead? Switch on Provider mode in the header.</p>';
+  }
+  function myAccount(d, plans, reins, provs, cat) {
+    reins = reins || myReins;
+    plans = plans || [];
+    var vendor = (d && d.vendor) || '';
+    myVendor = vendor;
+    var out = '<h1>Account</h1>';
+    if (!vendor) {
+      return out + vendorCard(d, vendor) + reinsAccountCard(d, reins, provs, cat) +
+        '<div class="card"><p class="muted">Name a vendor ship above to open an account on it. Talon sets this for you when you add the Armillary provider.</p>' +
+        '<p class="muted">Running a service of your own instead? Switch on Provider mode in the header.</p></div>';
+    }
     myCheckouts = (d && d.checkouts) || {};
     // a ship that is its own vendor with its own use free pays nothing,
     // so a balance and a top-up would only confuse
     if (d && d.free) {
-      return out + '<div class="card"><h2>Your own inference</h2><p>This ship serves its own models and nothing is charged. Your apps use the providers set up under Provider mode.</p></div>' +
+      return out +
+        '<div class="card hero-card">' +
+        '<div class="hero-top"><div class="hero-balance-wrap">' +
+        '<span class="hero-kicker">Your own inference</span>' +
+        '<div class="hero-balance-row"><p class="hero-balance">Free</p><span class="status-pill is-free">Free &middot; self-hosted</span></div>' +
+        '</div><div class="hero-meta-right"><span class="vendor-pill">Vendor <code>' + esc(vendor) + '</code></span></div></div>' +
+        '<p class="muted">This ship serves its own models and nothing is charged. Your apps use the providers set up under Provider mode.</p>' +
+        '</div>' +
         reinsAccountCard(d, reins, provs, cat) +
-        usageCard(d);
+        usageCard(d) +
+        vendorCard(d, vendor);
     }
-    out += reinsAccountCard(d, reins, provs, cat);
-    out += '<div class="card"><h2>Balance</h2>' +
-      '<p style="font-size:1.6rem;margin:.2rem 0">$' + signed(d && d.balance) + '</p>' +
+    var g = usageGaugeData(d);
+    var hb = (d && d.host_billing) || {};
+    var linked = !!hb.linked;
+    var presets = [5000000, 10000000, 25000000];
+    out += '<div class="card hero-card">' +
+      '<div class="hero-top">' +
+      '<div class="hero-balance-wrap">' +
+      '<span class="hero-kicker">AI Balance</span>' +
+      '<div class="hero-balance-row">' +
+      '<p class="hero-balance">$' + signed(d && d.balance) + '</p>' +
+      '<span class="status-pill is-' + g.tone + '">' + esc(g.statusLabel) + '</span>' +
+      '</div></div>' +
+      '<div class="hero-meta-right">' +
+      '<span class="vendor-pill">Vendor <code>' + esc(vendor) + '</code></span>' +
+      '<button type="button" data-refresh-view="1">Refresh</button>' +
+      '</div></div>' +
+      usageGauge(d) +
       '<p class="muted">' + freshness(d) + '</p>' +
       '<p id="pay-watch" class="watch ' + watchSaid.cls + '">' + esc(watchSaid.text) + '</p>' +
       subscriptionLine(d, plans) +
+      '<div class="topup-panel">' +
+      '<div class="topup-head"><span class="topup-title">Add credit</span>' +
+      (linked ? '<span class="saved-card-pill">' + esc(hb.label || 'Infinitum Systems') + (hb.card_hint ? ' &middot; ' + esc(hb.card_hint) : ' &middot; Saved card') + '</span>' : '') +
+      '</div>' +
+      '<div class="preset-row">' +
+      presets.map(function (amt) {
+        return '<button type="button" class="preset-btn" data-quick-topup="' + amt + '">$' + esc(dollars(amt, 0)) + '</button>';
+      }).join('') +
+      '</div>' +
       '<div class="inline">' +
       planButtons(plans) +
-      '<div class="field"><label for="t-amount">Top up, dollars</label><input id="t-amount" value=""></div>' +
+      '<div class="field"><label for="t-amount">Top up, dollars</label><input id="t-amount" value="" placeholder="5.00" inputmode="decimal"></div>' +
       '<div class="field"><label>Rail</label>' +
-      '<span class="rails"><label><input type="radio" name="rail" value="stripe" checked> Card</label> ' +
+      '<span class="rails">' +
+      (linked ? '<label><input type="radio" name="rail" value="stored-card" checked> Saved card</label> ' : '') +
+      '<label><input type="radio" name="rail" value="stripe"' + (linked ? '' : ' checked') + '> ' + (linked ? 'Stripe checkout' : 'Card') + '</label> ' +
       '<label><input type="radio" name="rail" value="btcpay"> Bitcoin</label></span>' +
       (plans.some(function (p) { return p.kind === 'subscription'; }) ? '<span class="muted">Subscriptions are card only.</span>' : '') + '</div>' +
-      '<div class="field"><label>&nbsp;</label><button data-topup="1">Top up</button></div>' +
-      '</div></div>';
+      '<div class="field"><label>&nbsp;</label><button class="primary" data-topup="1">Top up</button></div>' +
+      '</div></div></div>';
+    out += reinsAccountCard(d, reins, provs, cat);
     out += checkoutRows(d && d.checkouts, true);
     out += usageCard(d);
-    return out + '<div class="card"><h2>Ledger</h2>' + ledger((d && d.ledger) || []) + '</div>';
+    out += '<div class="card"><h2>Token usage history</h2>' + ledger((d && d.ledger) || []) + '</div>';
+    return out + vendorCard(d, vendor);
   }
   // the customer's own half of a lease. The key is not shown here: the
   // inference config box below is where a client reads it.
@@ -1251,7 +1374,7 @@
     leaseCard: leaseCard, leaseSetting: leaseSetting, report: report,
     subscriptionLine: subscriptionLine,
     myAccount: myAccount, myKeys: myKeys, myLease: myLease, buyCatalog: buyCatalog,
-    usage: usage, usageCard: usageCard,
+    usage: usage, usageGaugeData: usageGaugeData, usageGauge: usageGauge, usageCard: usageCard,
     checkoutRows: checkoutRows, freshness: freshness, suggestedCard: suggestedCard, braveCard: braveCard, rankModels: rankModels, catalog: catalog, buyCatalog: buyCatalog, myData: myData, vendorData: vendorData, ledger: ledger, bars: bars, rateOf: rateOf, runway: runway,
     route: route, sseEvent: sseEvent, pickModels: pickModels,
   };
@@ -1290,9 +1413,123 @@
   // the new tab is its own document, so it carries the page's two
   // palettes itself and follows the system the same way
   var TAB_STYLE = '<style>:root{color-scheme:light dark}' +
-    'body{margin:0;font:18px/1.5 system-ui,sans-serif;color:#1b2a4a;background:#fbfbfd}' +
-    'div{max-width:34rem;margin:18vh auto;padding:0 1rem;text-align:center}.bad{color:#b3261e}' +
-    '@media (prefers-color-scheme:dark){body{color:#e4e8f2;background:#11151f}.bad{color:#ff8a80}}</style>';
+    'body{margin:0;font:17px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#14161c;background:#f5f4f0}' +
+    'div{max-width:34rem;margin:18vh auto;padding:0 1rem;text-align:center}.bad{color:#c23b2b}' +
+    '@media (prefers-color-scheme:dark){body{color:#f0f2f7;background:#0f1116}.bad{color:#f87171}}</style>';
+  // +startInSituTopup: charge the linked Infinitum Systems stored card
+  // without leaving the page. Guards against concurrent top-ups, sends a
+  // stable idempotency key per intent, and only offers Stripe checkout
+  // fallback on definite non-ambiguous declines.
+  var topupBusy = false;
+  var pendingTopupIdem = null;
+  var armedPreset = null;
+  var lastSeenBalance = null;
+  var TOPUP_IDEM_KEY = 'armillary-topup-idem';
+  var TOPUP_IDEM_TTL_MS = 10 * 60000;
+  function noteBalance(bal) {
+    var n = Number(bal);
+    if (!isFinite(n)) return;
+    if (lastSeenBalance !== null && n > lastSeenBalance) {
+      writeStoredIdem(null);
+    }
+    lastSeenBalance = n;
+  }
+  function clearArmedPreset() {
+    if (!armedPreset) return;
+    if (armedPreset.btn) {
+      armedPreset.btn.classList.remove('armed');
+      armedPreset.btn.textContent = '$' + dollars(armedPreset.amt, 0);
+    }
+    armedPreset = null;
+  }
+  function setTopupButtonsDisabled(disabled) {
+    view.querySelectorAll('[data-quick-topup],[data-topup],[data-buy]').forEach(function (el) {
+      el.disabled = !!disabled;
+    });
+  }
+  function readStoredIdem() {
+    try {
+      var raw = localStorage.getItem(TOPUP_IDEM_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.key && parsed.amount && (Date.now() - parsed.at) < TOPUP_IDEM_TTL_MS) {
+          return parsed;
+        }
+      }
+    } catch (e) {}
+    if (pendingTopupIdem && (Date.now() - pendingTopupIdem.at) < TOPUP_IDEM_TTL_MS) return pendingTopupIdem;
+    return null;
+  }
+  function writeStoredIdem(obj) {
+    pendingTopupIdem = obj;
+    try {
+      if (obj) localStorage.setItem(TOPUP_IDEM_KEY, JSON.stringify(obj));
+      else localStorage.removeItem(TOPUP_IDEM_KEY);
+    } catch (e) {}
+  }
+  function nextTopupIdem(amount) {
+    var cur = readStoredIdem();
+    if (cur && cur.amount === amount) {
+      pendingTopupIdem = cur;
+      return cur.key;
+    }
+    var key = 'arm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    writeStoredIdem({ amount: amount, key: key, at: Date.now() });
+    return key;
+  }
+  function startInSituTopup(amount, btn) {
+    if (topupBusy) return;
+    clearArmedPreset();
+    topupBusy = true;
+    var label = btn ? btn.textContent : '';
+    setTopupButtonsDisabled(true);
+    if (btn) { btn.textContent = 'Charging card…'; }
+    var stop = busy('Charging your saved card for $' + dollars(amount));
+    var idem = nextTopupIdem(amount);
+    function finish() {
+      stop();
+      topupBusy = false;
+      setTopupButtonsDisabled(false);
+      if (btn) btn.textContent = label;
+    }
+    post('/topup', { rail: 'stored-card', amount: amount, idempotency_key: idem, wait: true }).then(function (r) {
+      finish();
+      if (r && r.status === 'paid') {
+        writeStoredIdem(null);
+        watchSaid = { text: 'Payment received: $' + dollars(r.credited || amount) + ' added.', cls: 'pos' };
+        say('Added $' + dollars(r.credited || amount) + ' to your balance');
+        held = [statusEl.innerHTML, statusEl.className];
+        later();
+      } else if (r && r.status === 'pending') {
+        // keep idempotency key so a user retry while processing never double-charges
+        watchSaid = { text: r.message || 'Charge is processing. Balance updates shortly.', cls: '' };
+        say(r.message || 'Charge is processing; check your balance shortly');
+        held = [statusEl.innerHTML, statusEl.className];
+        later();
+      } else if (r && r.status === 'requires_action' && webUrl(r.url)) {
+        // keep idempotency key until confirmation resolves or TTL expires
+        statusEl.innerHTML = esc(r.message || 'Card confirmation required.') +
+          ' <a href="' + esc(webUrl(r.url)) + '" target="_blank" rel="noopener">Confirm payment</a>';
+        statusEl.className = 'status';
+        held = [statusEl.innerHTML, statusEl.className];
+        later();
+      } else {
+        say((r && r.message) || 'Could not charge saved card', true);
+      }
+    }).catch(function (e) {
+      finish();
+      var definite = !!(e && e.data && e.data.ambiguous === false);
+      var canFallback = !!(e && e.data && e.data.fallback_available === true && !e.data.ambiguous);
+      if (definite) writeStoredIdem(null);
+      if (canFallback) {
+        statusEl.innerHTML = esc(e.message || 'Saved card charge failed') +
+          ' <button type="button" data-fallback-checkout="' + esc(String(amount)) + '">Use Stripe checkout</button>';
+        statusEl.className = 'status bad';
+      } else {
+        say((e && e.message) || 'Saved card charge failed; check your balance before retrying', true);
+      }
+    });
+  }
   function startCheckout(body, btn) {
     var tab = window.open('', '_blank');
     if (tab) { tab.opener = null; tab.document.title = 'Checkout'; }
@@ -1407,6 +1644,7 @@
     (function round() {
       checking = Date.now(); show();
       api('/account?fresh=1').then(function (d) {
+        if (d && d.balance !== undefined) noteBalance(d.balance);
         checking = 0; last = Date.now(); waiting = '';
         var w = watched(), rows = d.checkouts || {}, said = '', cls = '';
         Object.keys(w).forEach(function (n) {
@@ -1502,7 +1740,10 @@
     return fetch(API + path, opts).then(function (r) {
       if (!r.ok) {
         return r.json().catch(function () { return {}; }).then(function (d) {
-          throw new Error((d.error && d.error.message) || ('http ' + r.status));
+          var err = new Error((d.error && d.error.message) || ('http ' + r.status));
+          err.status = r.status;
+          err.data = d;
+          throw err;
         });
       }
       return r.json();
@@ -1570,6 +1811,7 @@
     if (r.name === 'my-account') {
       p = api('/account', sig).then(function (d) {
         if (!isCurrent()) return;
+        if (d && d.balance !== undefined) noteBalance(d.balance);
         var vendor = (d && d.vendor) || '';
         if (vendor !== myVendor) myPlans = [];
         draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
@@ -1964,6 +2206,7 @@
       ]).then(function (xs) {
         stopRead();
         var dd = xs[0];
+        if (dd && dd.balance !== undefined) noteBalance(dd.balance);
         var gotVendor = (dd && dd.vendor) || '';
         if (gotVendor !== myVendor || gotVendor !== refreshVendor) return;
         myPlans = xs[1] || [];
@@ -1977,11 +2220,34 @@
         stopRead();
         if (startGen === refreshGen) say(e.message, true);
       });
+    } else if (d.quickTopup) {
+      var qamt = Number(d.quickTopup || 0);
+      var qRailEl = view.querySelector('input[name="rail"]:checked');
+      var qRail = qRailEl ? qRailEl.value : 'stripe';
+      if (!qamt || qamt <= 0) { say('amount: dollars above zero', true); return; }
+      if (qRail === 'stored-card') {
+        if (armedPreset && armedPreset.amt === qamt && armedPreset.btn === b) {
+          clearArmedPreset();
+          startInSituTopup(qamt, b);
+        } else {
+          clearArmedPreset();
+          armedPreset = { amt: qamt, btn: b };
+          b.classList.add('armed');
+          b.textContent = 'Charge $' + dollars(qamt, 0) + '?';
+          say('Click again to charge $' + dollars(qamt, 0) + ' to your saved card');
+        }
+      } else {
+        clearArmedPreset();
+        startCheckout({ rail: qRail, amount: qamt }, b);
+      }
     } else if (d.topup) {
+      clearArmedPreset();
       var amount = micro(document.getElementById('t-amount').value);
       var railEl = view.querySelector('input[name="rail"]:checked');
+      var railVal = railEl ? railEl.value : 'stripe';
       if (!amount || amount <= 0) { say('amount: dollars above zero', true); return; }
-      startCheckout({ rail: railEl ? railEl.value : 'stripe', amount: amount }, b);
+      if (railVal === 'stored-card') startInSituTopup(amount, b);
+      else startCheckout({ rail: railVal, amount: amount }, b);
     } else if (d.myMint) {
       var mn = document.getElementById('my-k-name').value.trim();
       if (!mn) { say('name: 1 to 200 bytes', true); return; }
@@ -2267,9 +2533,16 @@
       var plan = myPlans.filter(function (p) { return p.id === d.buy; })[0] || {};
       var buyRailEl = view.querySelector('input[name="rail"]:checked');
       var buyRail = buyRailEl ? buyRailEl.value : 'stripe';
-      if (plan.kind === 'subscription' && buyRail !== 'stripe') {
+      if (plan.kind === 'subscription' && buyRail === 'btcpay') {
         say('subscriptions are card only; choose Card to subscribe', true);
         return;
+      }
+      if (buyRail === 'stored-card') {
+        if (plan.kind === 'topup' && plan.price > 0 && Number(plan.price) === Number(plan.credit)) {
+          startInSituTopup(Number(plan.price), b);
+          return;
+        }
+        buyRail = 'stripe';
       }
       startCheckout({ rail: buyRail, plan: d.buy }, b);
     } else if (d.cancelSub) {
@@ -2392,6 +2665,47 @@
     });
   }
   document.getElementById('mode').addEventListener('click', function () { setMode(!providerMode); });
+  statusEl.addEventListener('click', function (ev) {
+    var fb = ev.target.closest && ev.target.closest('button[data-fallback-checkout]');
+    if (!fb || topupBusy) return;
+    var famt = Number(fb.dataset.fallbackCheckout || 0);
+    if (famt > 0) startCheckout({ rail: 'stripe', amount: famt }, fb);
+  });
+  function applyTheme(t) {
+    if (t === 'dark' || t === 'light') {
+      document.documentElement.setAttribute('data-theme', t);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+  }
+  var themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      var next = isDark ? 'light' : 'dark';
+      applyTheme(next);
+      try { localStorage.setItem('grubbery-theme', next); } catch (e) {}
+      try { window.dispatchEvent(new CustomEvent('grubbery-theme-sync', { detail: { theme: next } })); } catch (e) {}
+      fetch('/grubbery/tiles/launcher', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ theme: next }),
+      }).catch(function () {});
+    });
+  }
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== 'grubbery-theme') return;
+    applyTheme(ev.newValue);
+  });
+  window.addEventListener('grubbery-theme-sync', function (ev) {
+    var t = ev && ev.detail && ev.detail.theme;
+    if (t === 'dark' || t === 'light') applyTheme(t);
+  });
+  document.addEventListener('click', function (ev) {
+    if (!armedPreset) return;
+    if (armedPreset.btn && ev.target && armedPreset.btn.contains(ev.target)) return;
+    clearArmedPreset();
+  });
 
   boot();
   stream();

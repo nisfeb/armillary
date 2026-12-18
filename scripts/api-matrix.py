@@ -1347,6 +1347,160 @@ curl('DELETE', API + '/providers/stub')
 curl('PUT', API + '/vendor', {'ship': ''})
 settle(2)
 
+print('host billing, usage, and in-situ top-up')
+HB_PORT = os.environ.get('HOST_BILLING_PORT', '3414')
+HB_STUB = 'http://127.0.0.1:' + HB_PORT
+code, hbw = curl('GET', HOST + '/apps/armillary/widget.js')
+check('GET /apps/armillary/widget.js answers 200', code == 200 and 'ArmillaryWidget' in str(hbw), (code, str(hbw)[:120]))
+code, _ = curl('GET', HOST + '/apps/armillary/widget.js', jar=None)
+check('widget.js without cookie is 403', code == 403, code)
+code, u0 = curl('GET', API + '/usage')
+check('GET /api/usage answers 200 unconfigured', code == 200 and dictish(u0).get('configured') is False, (code, u0))
+code, _ = curl('GET', API + '/usage', jar=None)
+check('GET /api/usage without cookie is 403', code == 403, code)
+code, hb0 = curl('GET', API + '/host-billing')
+check('GET /api/host-billing answers 200 unlinked', code == 200 and dictish(hb0).get('linked') is False, (code, hb0))
+# SSRF and validation rejections
+for bad_label, bad_url in [
+    ('non-loopback http', 'http://billing.example.com/api/topup'),
+    ('https metadata IP', 'https://169.254.169.254/latest'),
+    ('https hex IP', 'https://0x7f.0.0.1/topup'),
+    ('https localdomain', 'https://host.localdomain/topup'),
+    ('https userinfo', 'https://user:pass@billing.example.com/topup'),
+]:
+    code, br = curl('PUT', API + '/host-billing', {'url': bad_url, 'token': 'tok_hb_test', 'enabled': True})
+    check('PUT /api/host-billing rejects ' + bad_label, code == 400, (code, br))
+code, _ = curl('PUT', API + '/host-billing', {'url': 'https://billing.example.com/topup', 'token': 'bad\r\ntok', 'enabled': True})
+check('PUT /api/host-billing rejects control chars in token', code == 400, code)
+# loopback http is rejected in live mode and allowed in stub mode
+settings(mode='live', stripe_key='', stripe_webhook_secret='', btcpay_key='', btcpay_webhook_secret='')
+settle()
+code, _ = curl('PUT', API + '/host-billing', {'url': HB_STUB + '/api/topup', 'token': 'tok_hb_test', 'enabled': True})
+check('PUT /api/host-billing rejects loopback http in live mode', code == 400, code)
+settings(mode='stub')
+settle()
+code, hb1 = curl('PUT', API + '/host-billing', {
+    'url': HB_STUB + '/api/topup', 'token': 'tok_hb_test',
+    'label': 'Infinitum Stub', 'card_hint': 'Visa 4242', 'enabled': True,
+})
+check('PUT /api/host-billing links loopback stub in stub mode and masks token',
+      code == 200 and dictish(hb1).get('linked') is True and 'tok_hb_test' not in json.dumps(hb1),
+      (code, hb1))
+settle()
+# round-trip masked token preserves secret; changing URL clears it
+code, hb2 = curl('PUT', API + '/host-billing', {
+    'url': HB_STUB + '/api/topup', 'token': dictish(hb1).get('token', ''),
+    'label': 'Infinitum Stub', 'card_hint': 'Visa 4242', 'enabled': True,
+})
+check('masked round-trip preserves token', code == 200 and dictish(hb2).get('linked') is True, (code, hb2))
+settle()
+code, hb3 = curl('PUT', API + '/host-billing', {
+    'url': 'https://other.example.com/api/topup', 'token': dictish(hb1).get('token', ''), 'enabled': True,
+})
+check('URL change without new token clears secret', code == 200 and dictish(hb3).get('linked') is False, (code, hb3))
+settle()
+# re-link to local fake-host-billing.py stub and exercise all outcomes
+curl('POST', HB_STUB + '/stub/reset', {}, jar=None)
+curl('PUT', API + '/host-billing', {
+    'url': HB_STUB + '/api/topup', 'token': 'tok_hb_test',
+    'label': 'Infinitum Stub', 'card_hint': 'Visa 4242', 'enabled': True,
+})
+curl('PUT', API + '/vendor', {'ship': SELF})
+settle(2)
+code, u1 = curl('GET', API + '/usage?fresh=1')
+check('GET /api/usage?fresh=1 reports configured self vendor and linked card',
+      code == 200 and dictish(u1).get('configured') is True
+      and dictish(dictish(u1).get('topup')).get('method') == 'stored-card',
+      (code, u1))
+# idempotency_key is required for stored-card top-up
+code, r_noidem = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'wait': False})
+check('POST /api/topup without idempotency_key is 400', code == 400, (code, r_noidem))
+# charge-time live-mode check refuses a previously saved loopback URL with 409
+settings(mode='live', stripe_key='', stripe_webhook_secret='', btcpay_key='', btcpay_webhook_secret='')
+settle()
+code, r_live_loop = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_live_loop', 'wait': False})
+check('POST /api/topup refuses loopback host-billing URL in live mode with 409', code == 409, (code, r_live_loop))
+settings(mode='stub')
+settle()
+# paid + idempotent replay returns same charge_id
+code, r_paid = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_paid_1', 'wait': False})
+cid1 = dictish(r_paid).get('charge_id', '')
+check('POST /api/topup stored-card paid returns 200 with charge_id',
+      code == 200 and dictish(r_paid).get('status') == 'paid' and bool(cid1), (code, r_paid))
+code, r_paid2 = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_paid_1', 'wait': False})
+check('retrying with the same idempotency_key replays charge_id',
+      code == 200 and dictish(r_paid2).get('charge_id') == cid1, (code, r_paid2))
+code, r_diff = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 10000000, 'idempotency_key': 'gate_paid_1', 'wait': False})
+check('reusing an idempotency_key with a different amount is 409', code == 409, (code, r_diff))
+# pending outcome is 202 ambiguous without fallback
+curl('POST', HB_STUB + '/stub/mode', {'mode': 'pending'}, jar=None)
+code, r_pend = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_pend_1', 'wait': False})
+check('stored-card pending answers 202 ambiguous without fallback',
+      code == 202 and dictish(r_pend).get('status') == 'pending'
+      and dictish(r_pend).get('ambiguous') is True and dictish(r_pend).get('fallback_available') is False,
+      (code, r_pend))
+# requires_action outcome returns 200 with safe https url
+curl('POST', HB_STUB + '/stub/mode', {'mode': 'requires_action'}, jar=None)
+code, r_act = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_act_1', 'wait': False})
+check('stored-card requires_action answers 200 with confirmation url',
+      code == 200 and dictish(r_act).get('status') == 'requires_action'
+      and dictish(r_act).get('url', '').startswith('https://'), (code, r_act))
+# 402 decline is definite non-ambiguous refusal with fallback_available
+curl('POST', HB_STUB + '/stub/mode', {'mode': '402'}, jar=None)
+code, r_402 = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_402_1', 'wait': False})
+check('stored-card 402 decline is definite refusal with fallback',
+      code == 402 and dictish(r_402).get('ambiguous') is False and dictish(r_402).get('fallback_available') is True,
+      (code, r_402))
+# 401 bad token is definite non-ambiguous refusal with fallback_available
+curl('POST', HB_STUB + '/stub/mode', {'mode': '401'}, jar=None)
+code, r_401 = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_401_1', 'wait': False})
+check('stored-card 401 bad token is definite refusal with fallback',
+      code == 502 and dictish(r_401).get('ambiguous') is False and dictish(r_401).get('fallback_available') is True,
+      (code, r_401))
+# 500 error (even with fallback:true) is ambiguous and suppresses fallback
+curl('POST', HB_STUB + '/stub/mode', {'mode': '500'}, jar=None)
+code, r_500 = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_500_1', 'wait': False})
+check('stored-card 500 suppresses checkout fallback as ambiguous',
+      code == 502 and dictish(r_500).get('ambiguous') is True and dictish(r_500).get('fallback_available') is False,
+      (code, r_500))
+# 409 no_saved_card on explicit stored-card returns 409 fallback_available, and on auto falls back to checkout
+curl('POST', HB_STUB + '/stub/mode', {'mode': '409'}, jar=None)
+code, r_409 = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_409_1', 'wait': False})
+check('stored-card 409 no_saved_card offers fallback',
+      code == 409 and dictish(r_409).get('fallback_available') is True and dictish(r_409).get('ambiguous') is False,
+      (code, r_409))
+code, r_auto_fb = curl('POST', API + '/topup', {'rail': 'auto', 'amount': 5000000, 'idempotency_key': 'gate_autofb_1', 'wait': False})
+check('auto top-up on 409 no_saved_card falls back to checkout',
+      code in (200, 202) and dictish(r_auto_fb).get('method') == 'checkout', (code, r_auto_fb))
+# auto with sub-dollar amount falls back to checkout instead of 400
+curl('POST', HB_STUB + '/stub/mode', {'mode': 'paid'}, jar=None)
+code, r_sub = curl('POST', API + '/topup', {'rail': 'auto', 'amount': 500000, 'wait': False})
+check('auto top-up below $1 falls back to checkout',
+      code in (200, 202) and dictish(r_sub).get('method') == 'checkout', (code, r_sub))
+# concurrent lock: two simultaneous slow stored-card charges yield one 200 and one 409
+curl('POST', HB_STUB + '/stub/mode', {'mode': 'slow-paid', 'delay': 1.5}, jar=None)
+import concurrent.futures
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    f1 = pool.submit(curl, 'POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_lock_1', 'wait': False})
+    time.sleep(0.25)
+    f2 = pool.submit(curl, 'POST', API + '/topup', {'rail': 'stored-card', 'amount': 5000000, 'idempotency_key': 'gate_lock_2', 'wait': False})
+    c1, b1 = f1.result()
+    c2, b2 = f2.result()
+check('concurrent stored-card top-ups return one 200 and one 409',
+      sorted([c1, c2]) == [200, 409], ((c1, b1), (c2, b2)))
+# rolling 24h dollar cap blocks exceeding $1,000/24h with 429
+# prior paid/pending/requires_action/500/lock checks already reserved $25
+curl('POST', HB_STUB + '/stub/mode', {'mode': 'paid'}, jar=None)
+code1, r_cap1 = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 500000000, 'idempotency_key': 'gate_cap_1', 'wait': False})
+check('first $500 stored-card charge succeeds under $1,000 cap', code1 == 200, (code1, r_cap1))
+code, r_cap = curl('POST', API + '/topup', {'rail': 'stored-card', 'amount': 500000000, 'idempotency_key': 'gate_cap_2', 'wait': False})
+check('rolling 24h stored-card cap refuses over $1,000 with 429', code == 429, (code, r_cap))
+# clean up host-billing link and vendor
+code, hbd = curl('DELETE', API + '/host-billing')
+check('DELETE /api/host-billing clears link', code == 200 and dictish(hbd).get('linked') is False, (code, hbd))
+curl('PUT', API + '/vendor', {'ship': ''})
+settle(2)
+
 broom()
 print()
 if fails:

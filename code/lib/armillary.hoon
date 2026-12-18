@@ -3135,4 +3135,669 @@
   ?|  ?=(^ (find "no-such-session" low))
       ?=(^ (find "no agent reins" low))
   ==
+::  ==  host billing (Infinitum Systems stored-card link) and usage gauge
+::
+++  max-topup-micro        500.000.000         ::  $500.00 single in-situ top-up cap
+++  min-stored-card-micro  1.000.000           ::  $1.00 minimum stored-card top-up
+++  max-topup-daily-micro  1.000.000.000       ::  $1,000.00 rolling 24h stored-card cap
+++  max-topup-daily-count  10                  ::  at most 10 stored-card charges per 24h
+::  +clip-cord: truncate a cord to at most .cap UTF-8 bytes without
+::  splitting a multi-byte UTF-8 sequence.
+::
+++  clip-cord
+  |=  [t=@t cap=@ud]
+  ^-  @t
+  ?:  (lte (met 3 t) cap)  t
+  =/  tap=tape  (scag cap (trip t))
+  ::  if the cut fell mid-sequence (next byte is a UTF-8 continuation
+  ::  byte 0x80..0xbf), trim trailing continuation bytes and their lead byte
+  =/  nxt=@  (cut 3 [cap 1] t)
+  ?.  =(0x80 (dis nxt 0xc0))  (crip tap)
+  =/  rev=tape  (flop tap)
+  |-  ^-  @t
+  ?~  rev  ''
+  ?:  =(0x80 (dis i.rev 0xc0))  $(rev t.rev)
+  (crip (flop t.rev))
+::  +$  host-billing: link to a hosting provider (e.g. Infinitum Systems)
+::  that can charge the customer's stored payment method in situ. The
+::  bearer token stays on this ship and is never returned in cleartext.
+::
++$  host-billing
+  $:  provider=@t
+      url=@t
+      token=@t
+      label=@t
+      card-hint=@t
+      enabled=?
+  ==
+++  empty-host-billing  ^-(host-billing ['' '' '' '' '' |])
+::  +host-billing-linked: true when an enabled host-billing endpoint and
+::  auth token are both configured.
+::
+++  host-billing-linked
+  |=  h=host-billing
+  ^-  ?
+  &(enabled.h !=('' url.h) !=('' token.h))
+::  +ascii-token-ok: printable non-whitespace ASCII only (prevents CRLF /
+::  header injection when placed into Authorization: Bearer <token>).
+::
+++  ascii-token-ok
+  |=  t=@t
+  ^-  ?
+  (levy (trip t) |=(c=@ &((gte c 33) (lte c 126))))
+::  +is-masked-token: whether an incoming token string is a masked value
+::  returned by +mask (starts with UTF-8 bullets '••••').
+::
+++  is-masked-token
+  |=  t=@t
+  ^-  ?
+  =/  pre=@t  '••••'
+  =/  plen=@ud  (met 3 pre)
+  &((gte (met 3 t) plen) =(pre (end [3 plen] t)))
+::  +split-authority: extract URL authority up to first /, ?, or #.
+::
+++  split-authority
+  |=  rest=tape
+  ^-  tape
+  |-  ^-  tape
+  ?~  rest  ~
+  ?:  |(=('/' i.rest) =('?' i.rest) =('#' i.rest))  ~
+  [i.rest $(rest t.rest)]
+::  +loop-authority-ok: exact loopback host, optionally with :digits port
+::  (1..65535). Rejects userinfo like localhost:x@evil.com.
+::
+++  loop-authority-ok
+  |=  [auth=tape host=tape]
+  ^-  ?
+  =/  hlen=@ud  (lent host)
+  ?.  =(host (scag hlen auth))  |
+  =/  tail=tape  (slag hlen auth)
+  ?~  tail  &
+  ?.  =(':' i.tail)  |
+  =/  pstr=tape  t.tail
+  ?:  |(=(~ pstr) (gth (lent pstr) 5))  |
+  ?.  (levy pstr |=(c=@ &((gte c '0') (lte c '9'))))  |
+  =/  port=(unit @ud)  (rush (crip pstr) dem)
+  &(?=(^ port) (gth u.port 0) (lte u.port 65.535))
+::  +ends-with: true if tape .a ends with tape .suf.
+::
+++  ends-with
+  |=  [a=tape suf=tape]
+  ^-  ?
+  =/  al=@ud  (lent a)
+  =/  sl=@ud  (lent suf)
+  ?:  (lth al sl)  |
+  =(suf (slag (sub al sl) a))
+::  +host-of-authority: split authority into [host valid-port?],
+::  rejecting userinfo (@), IPv6 brackets, or invalid ports.
+::
+++  host-of-authority
+  |=  auth=tape
+  ^-  (unit tape)
+  ?:  =(~ auth)  ~
+  ?:  ?=(^ (find "@" auth))  ~
+  ?:  |(?=(^ (find "[" auth)) ?=(^ (find "]" auth)))  ~
+  =/  col=(unit @ud)  (find ":" auth)
+  ?~  col  `auth
+  =/  host=tape  (scag u.col auth)
+  =/  pstr=tape  (slag +(u.col) auth)
+  ?:  |(=(~ host) =(~ pstr) (gth (lent pstr) 5))  ~
+  ?.  (levy pstr |=(c=@ &((gte c '0') (lte c '9'))))  ~
+  =/  port=(unit @ud)  (rush (crip pstr) dem)
+  ?.  &(?=(^ port) (gth u.port 0) (lte u.port 65.535))  ~
+  `host
+::  +last-label: substring after the last '.' in a tape, or ~ if none.
+::
+++  last-label
+  |=  t=tape
+  ^-  tape
+  =/  rev=tape  (flop t)
+  =/  dot=(unit @ud)  (find "." rev)
+  ?~  dot  ~
+  (flop (scag u.dot rev))
+::  +safe-https-url: strict https:// URL with a public DNS hostname (no
+::  whitespace/control chars, no userinfo, no raw IPv4/IPv6/hex/octal/
+::  decimal IP literals, no .localhost/.local/.localdomain/.internal/.arpa).
+::
+++  safe-https-url
+  |=  [u=@t cap=@ud]
+  ^-  ?
+  =/  len=@ud  (met 3 u)
+  ?:  |(=(0 len) (gth len cap))  |
+  =/  tap=tape  (trip u)
+  ?.  (levy tap |=(c=@ &((gte c 33) (lte c 126))))  |
+  =/  low=tape  (cass tap)
+  ?.  =("https://" (scag 8 low))  |
+  =/  auth=tape  (split-authority (slag 8 low))
+  =/  mhost=(unit tape)  (host-of-authority auth)
+  ?~  mhost  |
+  =/  h=tape  u.mhost
+  ?~  h  |
+  =/  ht=tape  h
+  ?:  |(=('.' i.h) =('.' (rear `tape`ht)))  |
+  ?:  ?=(^ (find ".." ht))  |
+  ?.  (levy ht |=(c=@ |(&((gte c 'a') (lte c 'z')) &((gte c '0') (lte c '9')) =('-' c) =('.' c))))  |
+  ::  require an alphabetic TLD of at least 2 letters ([a-z]{2,}), which
+  ::  blocks all raw IPv4, hex (0x7f.0.0.1), octal, decimal, and single-label hosts
+  =/  tld=tape  (last-label ht)
+  ?:  (lth (lent tld) 2)  |
+  ?.  (levy tld |=(c=@ &((gte c 'a') (lte c 'z'))))  |
+  ?:  ?|  (ends-with ht ".localhost")
+          (ends-with ht ".local")
+          (ends-with ht ".localdomain")
+          (ends-with ht ".internal")
+          (ends-with ht ".arpa")
+      ==
+    |
+  &
+::  +safe-billing-url-mode: strict https:// URL, plus exact loopback
+::  http:// (localhost, 127.0.0.1, [::1]) only when allow-loop is %.y
+::  (stub/dev mode).
+::
+++  safe-billing-url-mode
+  |=  [u=@t cap=@ud allow-loop=?]
+  ^-  ?
+  ?:  (safe-https-url u cap)  &
+  ?.  allow-loop  |
+  =/  len=@ud  (met 3 u)
+  ?:  |(=(0 len) (gth len cap))  |
+  =/  tap=tape  (trip u)
+  ?.  (levy tap |=(c=@ &((gte c 33) (lte c 126))))  |
+  =/  low=tape  (cass tap)
+  ?.  =("http://" (scag 7 low))  |
+  =/  auth=tape  (split-authority (slag 7 low))
+  ?:  =(~ auth)  |
+  ?:  ?=(^ (find "@" auth))  |
+  ?|  (loop-authority-ok auth "localhost")
+      (loop-authority-ok auth "127.0.0.1")
+      (loop-authority-ok auth "[::1]")
+  ==
+++  safe-billing-url
+  |=  [u=@t cap=@ud]
+  ^-  ?
+  (safe-billing-url-mode u cap |)
+::  +de-host-billing-with: parse an incoming host-billing config document.
+::  Loopback http:// URLs are accepted only when allow-loop is %.y.
+::
+++  de-host-billing-with
+  |=  [jon=json allow-loop=?]
+  ^-  (each host-billing @t)
+  ?.  ?=([%o *] jon)  [%| 'a JSON object is required']
+  =/  url=@t  (trim-cord (gs jon 'url'))
+  ?:  &(!=('' url) !(safe-billing-url-mode url max-url allow-loop))
+    [%| ?:(allow-loop 'url: must be an https:// URL (or loopback http:// in stub mode), at most 500 bytes' 'url: must be a public https:// URL, at most 500 bytes')]
+  =/  prov0=@t  (trim-cord (gs jon 'provider'))
+  =/  prov=@t  ?:(&(=('' prov0) !=('' url)) 'infinitum' prov0)
+  ?:  (gth (met 3 prov) max-id)  [%| 'provider: at most 64 bytes']
+  =/  tok=@t  (trim-cord (gs jon 'token'))
+  ?:  (gth (met 3 tok) max-url)  [%| 'token: at most 500 bytes']
+  ?:  &(!=('' tok) !(is-masked-token tok) !(ascii-token-ok tok))
+    [%| 'token: printable non-whitespace ASCII only']
+  =/  lab0=@t  (trim-cord (gs jon 'label'))
+  =/  lab=@t
+    ?:  !=('' lab0)  lab0
+    ?:  &(!=('' url) =('infinitum' prov))  'Infinitum Systems'
+    prov
+  ?:  (gth (met 3 lab) max-id)  [%| 'label: at most 64 bytes']
+  =/  hint=@t  (trim-cord (gs jon 'card_hint'))
+  ?:  (gth (met 3 hint) max-id)  [%| 'card_hint: at most 64 bytes']
+  =/  en=?
+    ?:  =('' url)  |
+    ?:  (has-key jon 'enabled')  (gb jon 'enabled')
+    &
+  [%& [prov url tok lab hint en]]
+++  de-host-billing
+  |=  jon=json
+  ^-  (each host-billing @t)
+  (de-host-billing-with jon |)
+::  +merge-host-billing: preserve the stored token only when the URL did
+::  not change and the caller sent blank or a masked round-trip value.
+::  Changing the URL clears any previous token so a URL edit cannot
+::  exfiltrate a stored secret. Preserves stored enabled state when a
+::  PUT to an existing URL omits enabled.
+::
+++  merge-host-billing
+  |=  [fresh=host-billing incoming=json stored=host-billing]
+  ^-  host-billing
+  ?:  =('' url.fresh)  empty-host-billing
+  =/  clear-tok=?  &((has-key incoming 'token') ?=(~ (gj incoming 'token')))
+  =/  masked-tok=?
+    ?|  (is-masked-token token.fresh)
+        &(!=('' token.stored) =(token.fresh (mask token.stored)))
+    ==
+  =/  same-url=?  =(url.fresh url.stored)
+  =/  tok=@t
+    ?:  clear-tok  ''
+    ?:  |(=('' token.fresh) masked-tok)
+      ?:(same-url token.stored '')
+    token.fresh
+  =/  en=?
+    ?:  (has-key incoming 'enabled')  enabled.fresh
+    ?:  &(same-url !=('' url.stored))  enabled.stored
+    &
+  fresh(token tok, enabled en)
+::  +de-host-billing-stored: read stored /host-billing.json defensively.
+::  Preserves loopback dev links when reading disk so owners can view or
+::  edit them; live-mode charges re-check +safe-billing-url-mode before
+::  sending any request.
+::
+++  de-host-billing-stored
+  |=  jon=json
+  ^-  host-billing
+  =/  got  (de-host-billing-with jon &)
+  ?:(?=(%| -.got) empty-host-billing p.got)
+::  +en-host-billing-full: stored shape, kept on disk only.
+::
+++  en-host-billing-full
+  |=  h=host-billing
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['provider' s+provider.h]
+      ['url' s+url.h]
+      ['token' s+token.h]
+      ['label' s+label.h]
+      ['card_hint' s+card-hint.h]
+      ['enabled' b+enabled.h]
+  ==
+::  +en-host-billing-public: owner-safe view; token is masked and never
+::  returned in cleartext.
+::
+++  en-host-billing-public
+  |=  h=host-billing
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['linked' b+(host-billing-linked h)]
+      ['enabled' b+enabled.h]
+      ['provider' s+provider.h]
+      ['url' s+url.h]
+      ['label' s+label.h]
+      ['card_hint' s+card-hint.h]
+      ['token_set' b+!=('' token.h)]
+      ['token' s+(mask token.h)]
+  ==
+::  +en-host-billing-summary: minimal metadata for /api/usage and widgets.
+::
+++  en-host-billing-summary
+  |=  h=host-billing
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['linked' b+(host-billing-linked h)]
+      ['provider' s+provider.h]
+      ['label' s+label.h]
+      ['card_hint' s+card-hint.h]
+  ==
+::  +pad2-num: zero-pad a 0..99 integer to two ASCII digits.
+::
+++  pad2-num
+  |=  n=@ud
+  ^-  tape
+  ?:  (lth n 10)  ['0' (a-co:co n)]
+  (a-co:co n)
+::  +format-usd: format signed microdollars (1 USD = 1,000,000) into a
+::  compact display string matching Grubbery's shell helper.
+::
+++  format-usd
+  |=  [bal=@sd free=?]
+  ^-  @t
+  ?:  free  'Free (self-hosted)'
+  ?:  =(--0 bal)  '$0.00'
+  =/  neg=?  !(syn:si bal)
+  =/  mag=@ud  (abs:si bal)
+  ?:  (lth mag 10.000)
+    (crip ?:(neg "-<$0.01" "<$0.01"))
+  =/  cents=@ud  (div (add mag 5.000) 10.000)
+  =/  dols=@ud  (div cents 100)
+  =/  rem=@ud  (mod cents 100)
+  =/  body=tape  (weld "$" (weld (a-co:co dols) (weld "." (pad2-num rem))))
+  (crip ?:(neg ['-' body] body))
+::  +sum-daily-30: compact 30-day usage totals derived from a daily-usage
+::  document so remote status.json carries accurate 30-day totals under
+::  grubbery's 8 KB inline remote-peek limit.
+::
+++  sum-daily-30
+  |=  daily=json
+  ^-  json
+  =/  all=(list json)  (ga daily 'series')
+  =/  n=@ud  (lent all)
+  =/  last30=(list json)  ?:((gth n 30) (slag (sub n 30) all) all)
+  =/  acc=[s=@ud q=@ud ti=@ud to=@ud]  [0 0 0 0]
+  =.  acc
+    %+  roll  last30
+    |=  [day=json a=_acc]
+    ^-  _acc
+    :*  (add s.a (gn day 'spent'))
+        (add q.a (gn day 'requests'))
+        (add ti.a (gn day 'in'))
+        (add to.a (gn day 'out'))
+    ==
+  %-  pairs:enjs:format
+  :~  ['spent' (en-num s.acc)]
+      ['requests' (en-num q.acc)]
+      ['in' (en-num ti.acc)]
+      ['out' (en-num to.acc)]
+      ['tokens' (en-num (add ti.acc to.acc))]
+  ==
+::  +usage-summary: lightweight balance, usage gauge, recent history and
+::  top-up capabilities for GET /api/usage and Grubbery's Ask Jake UI.
+::
+++  usage-summary
+  |=  $:  self=@p
+          vendor=@t
+          free=?
+          view=json
+          hb=host-billing
+          min-topup=@ud
+          now=@da
+      ==
+  ^-  json
+  =/  bal=@sd  (gsd view 'balance')
+  =/  closed=?  (gb view 'closed')
+  =/  configured=?  !=('' vendor)
+  =/  funded=?  &(!closed |(free &((syn:si bal) !=(--0 bal))))
+  =/  fetched=@t  (gs view 'fetched')
+  =/  seen=(unit @da)  (gt view 'fetched')
+  =/  stale=@ud
+    ?~  seen  0
+    ?:  (lth now u.seen)  0
+    (div (sub now u.seen) ~s1)
+  =/  ledger=(list json)  (ga view 'ledger')
+  =/  cutoff=@da  ?:((lth now ~d30) *@da (sub now ~d30))
+  =/  u30j=json  (gj view 'usage_30d')
+  =/  series=(list json)  (ga (gj view 'daily') 'series')
+  =/  cred=@ud
+    %+  roll  ledger
+    |=  [r=json acc=@ud]
+    ^-  @ud
+    ?:(=('credit' (gs r 'kind')) (add acc (gn r 'amount')) acc)
+  =/  use30=[spent30=@ud reqs30=@ud toks30=@ud floor=?]
+    ?:  &(?=([%o *] u30j) (has-key u30j 'spent'))
+      =/  toks=@ud
+        ?:  (has-key u30j 'tokens')  (gn u30j 'tokens')
+        (add (gn u30j 'in') (gn u30j 'out'))
+      [(gn u30j 'spent') (gn u30j 'requests') toks |]
+    ?^  series
+      =/  all=(list json)  series
+      =/  n=@ud  (lent all)
+      =/  last30=(list json)  ?:((gth n 30) (slag (sub n 30) all) all)
+      =/  acc=[s=@ud q=@ud t=@ud]  [0 0 0]
+      =.  acc
+        %+  roll  last30
+        |=  [day=json a=_acc]
+        ^-  _acc
+        :*  (add s.a (gn day 'spent'))
+            (add q.a (gn day 'requests'))
+            (add t.a (add (gn day 'in') (gn day 'out')))
+        ==
+      [s.acc q.acc t.acc |]
+    =/  acc=[s=@ud q=@ud t=@ud]  [0 0 0]
+    =.  acc
+      %+  roll  ledger
+      |=  [r=json a=_acc]
+      ^-  _acc
+      ?.  =('debit' (gs r 'kind'))  a
+      =/  at=(unit @da)  (gt r 'at')
+      ?.  &(?=(^ at) (gte u.at cutoff))  a
+      :*  (add s.a (gn r 'amount'))
+          +(q.a)
+          (add t.a (add (gn r 'in') (gn r 'out')))
+      ==
+    =/  old-in=?
+      ?~  ledger  |
+      =/  last-row=json  (rear `(list json)`ledger)
+      =/  old-at=(unit @da)  (gt last-row 'at')
+      &(?=(^ old-at) (gte u.old-at cutoff))
+    [s.acc q.acc t.acc &(old-in (gte (lent ledger) 20))]
+  =/  remaining=@ud  ?:((syn:si bal) (abs:si bal) 0)
+  =/  ref=@ud  (add remaining spent30.use30)
+  =/  pct=@ud
+    ?:  free  100
+    ?:  |(!configured closed =(0 remaining))  0
+    ?:  =(0 ref)  100
+    =/  raw=@ud  (div (add (mul remaining 100) (div ref 2)) ref)
+    ?:  =(0 raw)  1
+    (min 100 raw)
+  =/  tone=@t
+    ?:  free  'free'
+    ?.  configured  'unconfigured'
+    ?:  closed  'closed'
+    ?:  =(0 remaining)  'empty'
+    ?:  |((lth remaining 1.000.000) (lte pct 20))  'low'
+    'ok'
+  =/  linked=?  (host-billing-linked hb)
+  =/  can-topup=?  &(configured !free !closed)
+  =/  method=@t  ?:(linked 'stored-card' 'checkout')
+  =/  v-min=@ud  (gn view 'min_topup')
+  =/  eff-min=@ud
+    ?:  (gth v-min 0)  v-min
+    ?:  (gth min-topup 0)  min-topup
+    5.000.000
+  ::  whitelist only public lease fields (never expose key/secret/hash)
+  =/  lease=json
+    =/  lj=json  (gj view 'lease')
+    ?.  &(?=([%o *] lj) !=(~ p.lj))  ~
+    %-  pairs:enjs:format
+    :~  ['usage' (en-num (gn lj 'usage'))]
+        ['limit' (en-num (gn lj 'limit'))]
+        ['disabled' b+(gb lj 'disabled')]
+    ==
+  =/  gauge=json
+    %-  pairs:enjs:format
+    :~  ['percent' (en-num pct)]
+        ['remaining' (en-num remaining)]
+        ['spent_30d' (en-num spent30.use30)]
+        ['credited' (en-num cred)]
+        ['reference' (en-num ref)]
+        ['requests_30d' (en-num reqs30.use30)]
+        ['tokens_30d' (en-num toks30.use30)]
+        ['floor' b+floor.use30]
+        ['tone' s+tone]
+    ==
+  =/  topup=json
+    %-  pairs:enjs:format
+    :~  ['available' b+can-topup]
+        ['method' s+method]
+        ['stored_card' (en-host-billing-summary hb)]
+        ['presets' a+~[(en-num 5.000.000) (en-num 10.000.000) (en-num 25.000.000)]]
+        ['min_topup' (en-num eff-min)]
+    ==
+  %-  pairs:enjs:format
+  :~  ['self' s+(scot %p self)]
+      ['vendor' s+vendor]
+      ['configured' b+configured]
+      ['free' b+free]
+      ['closed' b+closed]
+      ['funded' b+funded]
+      ['balance' (en-sd bal)]
+      ['balance_text' s+(format-usd bal free)]
+      ['stale' (en-num stale)]
+      ['fetched' s+fetched]
+      ['status' s+tone]
+      ['gauge' gauge]
+      ['lease' lease]
+      ['topup' topup]
+      ['recent' a+(scag 10 ledger)]
+      ['app_url' s+'/apps/armillary']
+  ==
+::  ==  in-situ top-up request and stored-card response codec
+::
++$  topup-req
+  $:  rail=?(%auto %stored-card %stripe %btcpay)
+      plan=@t
+      amount=@ud
+      idem=@t
+      wait=?
+  ==
+++  de-topup-req
+  |=  jon=json
+  ^-  (each topup-req @t)
+  ?.  ?=([%o *] jon)  [%| 'a JSON object is required']
+  ?.  (wholes jon ~['amount'])  [%| 'amount: whole microdollars']
+  =/  rraw=@t  (gs jon 'rail')
+  =/  rail=(unit ?(%auto %stored-card %stripe %btcpay))
+    ?:  |(=('' rraw) =('auto' rraw))  `%auto
+    ?:  =('stored-card' rraw)          `%stored-card
+    ?:  =('stripe' rraw)               `%stripe
+    ?:  =('btcpay' rraw)               `%btcpay
+    ~
+  ?~  rail  [%| 'rail: auto, stored-card, stripe or btcpay']
+  =/  plan=@t  (trim-cord (gs jon 'plan'))
+  ?:  (gth (met 3 plan) max-id)  [%| 'plan: at most 64 bytes']
+  =/  amt=@ud  (gn jon 'amount')
+  ?:  &(=('' plan) =(0 amt))  [%| 'plan or amount required']
+  ?:  &(!=('' plan) !=(0 amt))  [%| 'plan and amount: choose one']
+  ?:  (gth amt max-topup-micro)
+    [%| 'amount: exceeds $500.00 single top-up limit']
+  =/  idem=@t  (trim-cord (gs jon 'idempotency_key'))
+  ?:  &(!=('' idem) !(id-ok idem))
+    [%| 'idempotency_key: letters, digits, _ and - only']
+  =/  wt=?  ?:((has-key jon 'wait') (gb jon 'wait') &)
+  [%& [u.rail plan amt idem wt]]
+::  +en-stored-card-req: JSON body posted to the linked host-billing
+::  stored-card charge endpoint (Infinitum Systems).
+::
+++  en-stored-card-req
+  |=  [ship=@p vendor=@t plan=@t amount=@ud idem=@t]
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['ship' s+(scot %p ship)]
+      ['vendor' s+vendor]
+      ['amount_micro' (en-num amount)]
+      ['amount_cents' (en-num (div amount 10.000))]
+      ['currency' s+'usd']
+      ['plan' s+plan]
+      ['idempotency_key' s+idem]
+  ==
+::  +$  stored-card-outcome: deterministic interpretation of the host
+::  billing response. Only explicit no-card / fallback responses trigger
+::  automatic Stripe checkout fallback; ambiguous failures (timeout, 5xx,
+::  unrecognized 2xx) set ambiguous=%.y so callers never double-charge.
+::
++$  stored-card-outcome
+  $%  [%paid charge-id=@t credited=@ud]
+      [%pending msg=@t]
+      [%action url=@t msg=@t]
+      [%fallback msg=@t]
+      [%refused status=@ud msg=@t ambiguous=?]
+  ==
+++  parse-stored-card-resp
+  |=  [status=@ud body=@t default-amount=@ud]
+  ^-  stored-card-outcome
+  ?:  =(0 status)
+    [%refused 502 'host billing did not answer within two minutes; check your balance before retrying' &]
+  =/  jon=json  (fall (de:json:html body) ~)
+  =/  st=@t  (gs jon 'status')
+  =/  ok=?  (gb jon 'ok')
+  =/  code=@t  (gs jon 'code')
+  =/  fb=?  (gb jon 'fallback')
+  =/  raw-url=@t
+    =/  u1=@t  (gs jon 'checkout_url')
+    ?.  =('' u1)  u1
+    =/  u2=@t  (gs jon 'next_action_url')
+    ?.  =('' u2)  u2
+    (gs jon 'url')
+  =/  safe-url=@t  ?:((safe-https-url raw-url max-pay-url) raw-url '')
+  =/  msg=@t
+    =/  e1=@t  (read-error body)
+    ?.  =('' e1)  e1
+    =/  e2=@t  (gs jon 'detail')
+    ?.  =('' e2)  e2
+    (gs jon 'note')
+  =/  is-fb-code=?
+    ?|  =('no_payment_method' code)
+        =('no_saved_card' code)
+        =('not_linked' code)
+        =('fallback_checkout' code)
+    ==
+  =/  is-paid-st=?
+    ?|  =('paid' st)
+        =('succeeded' st)
+        =('credited' st)
+    ==
+  ?:  &((gte status 200) (lth status 300))
+    ?:  &(=('requires_action' st) !=('' safe-url))
+      [%action safe-url ?:(=('' msg) 'card requires confirmation' msg)]
+    ?:  |(=('pending' st) =('processing' st))
+      [%pending ?:(=('' msg) 'charge is processing; check your balance shortly' msg)]
+    ?:  |(fb is-fb-code)
+      [%fallback ?:(=('' msg) 'no saved card on file' msg)]
+    ?:  |(is-paid-st &(ok =('' st)))
+      =/  cid=@t
+        =/  c1=@t  (gs jon 'charge_id')
+        ?.  =('' c1)  c1
+        =/  c2=@t  (gs jon 'payment_intent')
+        ?.  =('' c2)  c2
+        (gs jon 'id')
+      =/  cred=@ud
+        =/  cr1=@ud  (gn jon 'credited')
+        ?:  (gth cr1 0)  cr1
+        =/  cr2=@ud  (gn jon 'amount_micro')
+        ?:  (gth cr2 0)  cr2
+        default-amount
+      [%paid cid cred]
+    [%refused 502 ?:(=('' msg) 'host billing returned an unexpected response; check your balance before retrying' msg) &]
+  ?:  &(|(=('requires_action' st) =('authentication_required' code)) !=('' safe-url))
+    [%action safe-url ?:(=('' msg) 'card requires confirmation' msg)]
+  =/  fb-status=?
+    ?|  =(404 status)
+        =(409 status)
+        =(412 status)
+        =(422 status)
+    ==
+  ?:  &(fb-status |(fb is-fb-code))
+    [%fallback ?:(=('' msg) 'no saved card on file' msg)]
+  ?:  =(402 status)
+    [%refused 402 ?:(=('' msg) 'card was declined' msg) |]
+  ?:  =(400 status)
+    [%refused 400 ?:(=('' msg) 'invalid top-up request' msg) |]
+  ?:  |(=(401 status) =(403 status))
+    [%refused 502 ?:(=('' msg) 'host billing rejected the token' msg) |]
+  [%refused 502 ?:(=('' msg) 'stored card charge failed; check your balance before retrying' msg) &]
+::  ==  rolling 24h stored-card charge budget (stored in %fall /topup-budget.json)
+::
+++  prune-topup-budget
+  |=  [doc=json now=@da]
+  ^-  (list json)
+  =/  rows=(list json)  ?:(?=([%a *] doc) p.doc ~)
+  %+  skim  rows
+  |=  r=json
+  ^-  ?
+  ?.  ?=([%o *] r)  |
+  =/  at=(unit @da)  (gt r 'at')
+  &(?=(^ at) (lth now (add u.at ~d1)))
+++  check-topup-budget
+  |=  [doc=json amount=@ud idem=@t now=@da]
+  ^-  (each ~ @t)
+  =/  rows=(list json)  (prune-topup-budget doc now)
+  =/  same=(list json)  (skim rows |=(r=json =(idem (gs r 'idem'))))
+  ?^  same
+    ?:  =(amount (gn i.same 'amount'))  [%& ~]
+    [%| 'idempotency_key: reused with a different amount']
+  ?:  (gte (lent rows) max-topup-daily-count)
+    [%| 'daily stored-card top-up count limit reached']
+  =/  spent=@ud
+    %+  roll  rows
+    |=  [r=json acc=@ud]
+    ^-  @ud
+    (add acc (gn r 'amount'))
+  ?:  (gth (add spent amount) max-topup-daily-micro)
+    [%| 'daily stored-card top-up limit ($1,000 per 24 hours) exceeded']
+  [%& ~]
+++  reserve-topup-budget
+  |=  [doc=json amount=@ud idem=@t now=@da]
+  ^-  json
+  =/  rows=(list json)  (prune-topup-budget doc now)
+  ?:  (lien rows |=(r=json =(idem (gs r 'idem'))))
+    [%a rows]
+  :-  %a
+  %+  snoc  rows
+  %-  pairs:enjs:format
+  :~  ['at' (en-time now)]
+      ['amount' (en-num amount)]
+      ['idem' s+idem]
+  ==
+++  release-topup-budget
+  |=  [doc=json idem=@t now=@da]
+  ^-  json
+  =/  rows=(list json)  (prune-topup-budget doc now)
+  [%a (skip rows |=(r=json =(idem (gs r 'idem'))))]
 --
