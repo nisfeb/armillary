@@ -8388,8 +8388,7 @@
     (pure:m |)
   ;<  now=@da  bind:m  get-time:io
   =/  at=(unit @da)  (gt:arm cur 'at')
-  =/  live=?  &(!=('' owner) ?=(^ at) (lth now (add u.at ~m3)))
-  ?:  &(live !=(owner n))
+  ?:  &(!=('' owner) !=(owner n) ?=(^ at) (lth now (add u.at ~m3)))
     =/  gj=json  (gj:arm cur 'grants')
     =/  gm=(map @t json)  ?:(?=([%o *] gj) p.gj ~)
     =/  next=json
