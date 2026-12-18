@@ -5,6 +5,46 @@
   var API = '/apps/armillary/api';
   var STYLE_ID = 'armillary-widget-styles';
   var DEFAULT_PRESETS = [5000000, 10000000, 25000000];
+  var IDEM_STORAGE_KEY = 'armillary-topup-idem';
+  var IDEM_TTL_MS = 10 * 60000;
+  var memIdem = null;
+
+  function readSharedIdem() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        var raw = localStorage.getItem(IDEM_STORAGE_KEY);
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && parsed.key && parsed.amount && (Date.now() - parsed.at) < IDEM_TTL_MS) {
+            return parsed;
+          }
+        }
+      }
+    } catch (_) {}
+    if (memIdem && (Date.now() - memIdem.at) < IDEM_TTL_MS) return memIdem;
+    return null;
+  }
+
+  function writeSharedIdem(obj) {
+    memIdem = obj;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        if (obj) localStorage.setItem(IDEM_STORAGE_KEY, JSON.stringify(obj));
+        else localStorage.removeItem(IDEM_STORAGE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function nextIdemKey(amountMicro) {
+    var cur = readSharedIdem();
+    if (cur && cur.amount === amountMicro) {
+      memIdem = cur;
+      return cur.key;
+    }
+    var key = 'armw_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    writeSharedIdem({ amount: amountMicro, key: key, at: Date.now() });
+    return key;
+  }
 
   function esc(s) {
     return String(s === null || s === undefined ? '' : s).replace(/[<>&"']/g, function (c) {
@@ -62,6 +102,14 @@
 
   function renderBadge(data, opts) {
     opts = opts || {};
+    if (opts.loadError && !data) {
+      return '<div class="armw-pill is-empty">' +
+        '<a class="armw-bal" href="/apps/armillary" title="Open Armillary">' +
+        '<span class="armw-dot" aria-hidden="true"></span>' +
+        '<span class="armw-bal-text">Billing unavailable</span></a>' +
+        '<button type="button" class="armw-topup-trigger" data-armw-retry="1" data-armw-focus="retry">Retry</button>' +
+        '</div>';
+    }
     var d = data || {};
     var g = d.gauge || {};
     var tone = g.tone || d.status || (d.free ? 'free' : (!d.configured ? 'unconfigured' : (!d.funded ? 'empty' : 'ok')));
@@ -81,7 +129,7 @@
     }
     out += '</a>';
     if (canTopup) {
-      out += '<button type="button" class="armw-topup-trigger' + (open ? ' is-open' : '') + '" data-armw-toggle="1" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+      out += '<button type="button" class="armw-topup-trigger' + (open ? ' is-open' : '') + '" data-armw-toggle="1" data-armw-focus="toggle" aria-expanded="' + (open ? 'true' : 'false') + '">' +
         (tone === 'empty' ? 'Add credit' : '+ Top up') + '</button>';
     }
     out += '</div>';
@@ -108,7 +156,7 @@
     out += '<div class="armw-pop-head">';
     out += '<div><div class="armw-pop-title">AI Credits</div><div class="armw-pop-bal ' + toneClass(tone) + '">' + esc(balText) + '</div></div>';
     out += '<div class="armw-pop-head-actions"><a class="armw-link" href="' + esc(appUrl) + '">Details</a>' +
-      '<button type="button" class="armw-close" data-armw-close="1" aria-label="Close">&times;</button></div>';
+      '<button type="button" class="armw-close" data-armw-close="1" data-armw-focus="close" aria-label="Close">&times;</button></div>';
     out += '</div>';
 
     out += '<div class="armw-gauge-wrap">';
@@ -123,37 +171,37 @@
       if (sc.card_hint) cardDesc += ' · ' + sc.card_hint;
       out += '<div class="armw-rail-row">';
       out += '<div class="armw-saved-badge"><span class="armw-dot is-ok" aria-hidden="true"></span><span>' + esc(cardDesc) + '</span></div>';
-      out += '<div class="armw-rail-tabs" role="tablist">';
-      out += '<button type="button" class="armw-rail' + (rail === 'stored-card' ? ' active' : '') + '" data-armw-rail="stored-card">Saved card</button>';
-      out += '<button type="button" class="armw-rail' + (rail === 'stripe' ? ' active' : '') + '" data-armw-rail="stripe">Checkout</button>';
-      out += '<button type="button" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay">Bitcoin</button>';
+      out += '<div class="armw-rail-tabs" role="tablist" aria-label="Payment method">';
+      out += '<button type="button" role="tab" aria-selected="' + (rail === 'stored-card' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'stored-card' ? ' active' : '') + '" data-armw-rail="stored-card" data-armw-focus="rail-stored-card">Saved card</button>';
+      out += '<button type="button" role="tab" aria-selected="' + (rail === 'stripe' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'stripe' ? ' active' : '') + '" data-armw-rail="stripe" data-armw-focus="rail-stripe">Checkout</button>';
+      out += '<button type="button" role="tab" aria-selected="' + (rail === 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay" data-armw-focus="rail-btcpay">Bitcoin</button>';
       out += '</div></div>';
     } else {
-      out += '<div class="armw-rail-row"><span class="armw-rail-label">Payment method</span><div class="armw-rail-tabs" role="tablist">';
-      out += '<button type="button" class="armw-rail' + (rail !== 'btcpay' ? ' active' : '') + '" data-armw-rail="stripe">Card</button>';
-      out += '<button type="button" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay">Bitcoin</button>';
+      out += '<div class="armw-rail-row"><span class="armw-rail-label">Payment method</span><div class="armw-rail-tabs" role="tablist" aria-label="Payment method">';
+      out += '<button type="button" role="tab" aria-selected="' + (rail !== 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail !== 'btcpay' ? ' active' : '') + '" data-armw-rail="stripe" data-armw-focus="rail-stripe">Card</button>';
+      out += '<button type="button" role="tab" aria-selected="' + (rail === 'btcpay' ? 'true' : 'false') + '" class="armw-rail' + (rail === 'btcpay' ? ' active' : '') + '" data-armw-rail="btcpay" data-armw-focus="rail-btcpay">Bitcoin</button>';
       out += '</div></div>';
     }
 
     out += '<div class="armw-presets">';
     presets.forEach(function (amt) {
       var lbl = formatUsd(amt, false);
-      out += '<button type="button" class="armw-preset" data-armw-preset="' + esc(amt) + '"' + (busy ? ' disabled' : '') + '>' +
+      out += '<button type="button" class="armw-preset" data-armw-preset="' + esc(amt) + '" data-armw-focus="preset-' + esc(amt) + '"' + (busy ? ' disabled' : '') + '>' +
         esc(lbl) + '</button>';
     });
     out += '</div>';
 
     out += '<form class="armw-form" data-armw-form="1">';
-    out += '<label class="armw-amt-box"><span>$</span><input type="text" inputmode="decimal" name="amount" value="' + esc(st.amountText || '') + '" placeholder="Custom"' + (busy ? ' disabled' : '') + '></label>';
-    out += '<button type="submit" class="armw-go"' + (busy ? ' disabled' : '') + '>' +
+    out += '<label class="armw-amt-box"><span>$</span><input type="text" inputmode="decimal" name="amount" data-armw-focus="amount" value="' + esc(st.amountText || '') + '" placeholder="Custom"' + (busy ? ' disabled' : '') + '></label>';
+    out += '<button type="submit" class="armw-go" data-armw-focus="go"' + (busy ? ' disabled' : '') + '>' +
       esc(busy ? 'Working...' : (rail === 'stored-card' ? 'Charge card' : 'Top up')) + '</button>';
     out += '</form>';
 
     if (st.statusText || st.statusHtml) {
-      out += '<div class="armw-status' + (st.statusTone ? ' ' + esc(st.statusTone) : '') + '" role="status" aria-live="polite">';
+      out += '<div class="armw-status' + (st.statusTone ? ' ' + esc(st.statusTone) : '') + '">';
       out += st.statusHtml ? st.statusHtml : esc(st.statusText);
       if (st.fallbackAmount) {
-        out += ' <button type="button" class="armw-fallback-btn" data-armw-fallback="' + esc(st.fallbackAmount) + '">Use Stripe checkout</button>';
+        out += ' <button type="button" class="armw-fallback-btn" data-armw-fallback="' + esc(st.fallbackAmount) + '" data-armw-focus="fallback">Use Stripe checkout</button>';
       }
       out += '</div>';
     }
@@ -223,6 +271,7 @@
       '.armw-status.bad{background:var(--red-soft,#fef2f2);border-color:var(--red-border,rgba(194,59,43,.28));color:var(--red,#c23b2b);}',
       '.armw-status a{color:var(--accent,#5b46c4);font-weight:600;text-decoration:underline;}',
       '.armw-fallback-btn{appearance:none;margin-top:6px;display:inline-block;border:1px solid var(--accent-border,rgba(91,70,196,.24));background:var(--accent-soft,rgba(91,70,196,.09));color:var(--accent,#5b46c4);font:inherit;font-size:11.5px;font-weight:600;padding:4px 9px;border-radius:8px;cursor:pointer;}',
+      '.armw-sr-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}',
     ].join('\n');
     document.head.appendChild(s);
   }
@@ -277,7 +326,11 @@
     var body = { rail: rail, wait: false };
     if (opts.plan) body.plan = String(opts.plan);
     else body.amount = Number(opts.amount || 0);
-    if (opts.idempotencyKey) body.idempotency_key = String(opts.idempotencyKey);
+    if (opts.idempotencyKey) {
+      body.idempotency_key = String(opts.idempotencyKey);
+    } else if ((rail === 'stored-card' || rail === 'auto') && !opts.plan && body.amount > 0) {
+      body.idempotency_key = nextIdemKey(body.amount);
+    }
     var tab = opts.openWindow || null;
     var onStatus = typeof opts.onStatus === 'function' ? opts.onStatus : function () {};
 
@@ -337,40 +390,42 @@
 
   function mount(container, options) {
     if (!container) throw new Error('container is required');
+    if (container.__armw && typeof container.__armw.destroy === 'function') {
+      container.__armw.destroy();
+    }
     options = options || {};
     injectStyles();
 
     var root = document.createElement('div');
     root.className = 'armw-root' + (options.placement === 'down' ? ' is-down' : '') + (options.align === 'left' ? ' is-left' : '');
+    var bodyEl = document.createElement('div');
+    bodyEl.className = 'armw-body';
+    var liveEl = document.createElement('div');
+    liveEl.className = 'armw-sr-live';
+    liveEl.setAttribute('role', 'status');
+    liveEl.setAttribute('aria-live', 'polite');
+    root.appendChild(bodyEl);
+    root.appendChild(liveEl);
     container.innerHTML = '';
     container.appendChild(root);
 
     var data = null;
+    var lastLive = '';
     var state = {
       open: false,
       busy: false,
+      loadError: false,
       rail: '',
       amountText: '',
       statusText: '',
       statusHtml: '',
       statusTone: '',
       fallbackAmount: 0,
-      pendingIdem: null,
     };
     var destroyed = false;
     var watchTimer = null;
     var pollTimer = null;
     var abortCtrl = null;
-
-    var IDEM_TTL_MS = 10 * 60000;
-    function nextIdemKey(amountMicro) {
-      if (state.pendingIdem && state.pendingIdem.amount === amountMicro && (Date.now() - state.pendingIdem.at) < IDEM_TTL_MS) {
-        return state.pendingIdem.key;
-      }
-      var key = 'armw_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
-      state.pendingIdem = { amount: amountMicro, key: key, at: Date.now() };
-      return key;
-    }
 
     function stopWatch() {
       if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
@@ -380,18 +435,24 @@
     function draw() {
       if (destroyed) return;
       var active = typeof document !== 'undefined' ? document.activeElement : null;
-      var keepFocus = !!(active && active.name === 'amount' && root.contains(active));
-      var selStart = keepFocus ? active.selectionStart : null;
-      var selEnd = keepFocus ? active.selectionEnd : null;
-      var html = renderBadge(data, { open: state.open });
+      var focusKey = (active && bodyEl.contains(active) && active.getAttribute) ? active.getAttribute('data-armw-focus') : null;
+      var isInput = !!(active && active.name === 'amount' && bodyEl.contains(active));
+      var selStart = isInput ? active.selectionStart : null;
+      var selEnd = isInput ? active.selectionEnd : null;
+      var html = renderBadge(data, { open: state.open, loadError: state.loadError });
       if (state.open && data) html += renderPopover(data, state);
-      root.innerHTML = html;
-      if (keepFocus) {
-        var inp = root.querySelector('input[name="amount"]');
-        if (inp) {
-          inp.focus();
-          if (selStart !== null && selEnd !== null && inp.setSelectionRange) {
-            try { inp.setSelectionRange(selStart, selEnd); } catch (_) {}
+      bodyEl.innerHTML = html;
+      var liveMsg = state.statusText || (state.statusHtml ? state.statusHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
+      if (liveMsg !== lastLive) {
+        lastLive = liveMsg;
+        liveEl.textContent = liveMsg;
+      }
+      if (focusKey) {
+        var el = bodyEl.querySelector('[data-armw-focus="' + focusKey.replace(/"/g, '') + '"]');
+        if (el && !el.disabled && el.focus) {
+          el.focus();
+          if (isInput && selStart !== null && selEnd !== null && el.setSelectionRange) {
+            try { el.setSelectionRange(selStart, selEnd); } catch (_) {}
           }
         }
       }
@@ -407,6 +468,7 @@
     function refresh(fresh) {
       return getUsage({ fresh: !!fresh }).then(function (d) {
         if (destroyed) return d;
+        state.loadError = false;
         data = d;
         if (!state.rail) {
           state.rail = (d.topup && d.topup.stored_card && d.topup.stored_card.linked) ? 'stored-card' : 'stripe';
@@ -415,7 +477,10 @@
         notifyUsage(d);
         return d;
       }).catch(function () {
-        if (!destroyed && !data) draw();
+        if (!destroyed) {
+          state.loadError = true;
+          if (!data) draw();
+        }
         return null;
       });
     }
@@ -498,7 +563,7 @@
         if (destroyed) return;
         state.busy = false;
         if (res && res.method === 'stored-card' && res.status === 'paid') {
-          state.pendingIdem = null;
+          writeSharedIdem(null);
           state.amountText = '';
           draw();
           refresh(true).then(function (d) {
@@ -508,8 +573,12 @@
             } catch (_) {}
             return d;
           });
-        } else if (res && (res.method === 'checkout' || res.status === 'requires_action' || res.status === 'pending')) {
-          state.pendingIdem = null;
+        } else if (res && res.method === 'checkout') {
+          writeSharedIdem(null);
+          draw();
+          watchBalance(res.nonce || '', beforeBal);
+        } else if (res && (res.status === 'requires_action' || res.status === 'pending')) {
+          // keep idempotency key so retries while processing or awaiting confirmation never double-charge
           draw();
           watchBalance(res.nonce || '', beforeBal);
         } else {
@@ -521,9 +590,10 @@
         state.statusTone = 'bad';
         state.statusHtml = '';
         state.statusText = (err && err.message) || 'Top-up failed.';
+        var definite = !!(err && err.data && err.data.ambiguous === false);
         var canFb = !!(err && err.data && err.data.fallback_available === true && !err.data.ambiguous);
+        if (definite) writeSharedIdem(null);
         if (canFb && rail === 'stored-card') {
-          state.pendingIdem = null;
           state.fallbackAmount = amountMicro;
         }
         draw();
@@ -546,6 +616,9 @@
         state.open = !state.open;
         draw();
         if (state.open) refresh(false);
+      } else if (d.armwRetry) {
+        state.loadError = false;
+        refresh(true);
       } else if (d.armwClose) {
         state.open = false;
         draw();
@@ -607,7 +680,7 @@
       }, intervalMs);
     }
 
-    return {
+    var ctrl = {
       refresh: refresh,
       openTopUp: function () { state.open = true; draw(); refresh(false); },
       closeTopUp: function () { state.open = false; draw(); },
@@ -623,9 +696,12 @@
         root.removeEventListener('submit', onSubmit);
         document.removeEventListener('click', onDocClick);
         document.removeEventListener('keydown', onKey);
+        if (container.__armw === ctrl) { try { delete container.__armw; } catch (_) { container.__armw = null; } }
         container.innerHTML = '';
       },
     };
+    container.__armw = ctrl;
+    return ctrl;
   }
 
   var api = {

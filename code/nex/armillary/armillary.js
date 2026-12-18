@@ -1043,7 +1043,9 @@
       var m = r.model || (r.mode === 'lease' ? 'lease' : 'other');
       by[m] = (by[m] || 0) + (r.amount || 0);
     });
-    u.floor = (rows || []).length >= 50;
+    var list = rows || [];
+    var oldestAt = list.length ? (Date.parse(list[list.length - 1].at || '') || 0) : 0;
+    u.floor = list.length >= 50 || (list.length >= 20 && oldestAt >= month);
     u.models = Object.keys(by).map(function (m) { return { model: m, amount: by[m] }; })
       .sort(function (a, b) { return b.amount - a.amount; }).slice(0, 5);
     return u;
@@ -1055,10 +1057,15 @@
     var u = usage((d && d.ledger) || [], now);
     var bal = Number(d.balance || 0);
     var remaining = bal > 0 ? bal : 0;
+    var hasU30 = !!(d.usage_30d && typeof d.usage_30d === 'object' && d.usage_30d.spent !== undefined);
     var hasDaily = !!(d.daily && Array.isArray(d.daily.series) && d.daily.series.length);
-    var spent30 = hasDaily ? sumOf(d.daily.series, 'spent', 30) : u.month;
-    var tokens30 = hasDaily ? (sumOf(d.daily.series, 'in', 30) + sumOf(d.daily.series, 'out', 30)) : u.tokens;
-    var floor = hasDaily ? false : u.floor;
+    var spent30 = hasU30 ? Number(d.usage_30d.spent || 0)
+      : hasDaily ? sumOf(d.daily.series, 'spent', 30)
+      : u.month;
+    var tokens30 = hasU30 ? Number(d.usage_30d.tokens !== undefined ? d.usage_30d.tokens : ((d.usage_30d['in'] || 0) + (d.usage_30d.out || 0)))
+      : hasDaily ? (sumOf(d.daily.series, 'in', 30) + sumOf(d.daily.series, 'out', 30))
+      : u.tokens;
+    var floor = (hasU30 || hasDaily) ? false : u.floor;
     var credited = u.credited;
     var reference = remaining + spent30;
     var free = !!d.free;
@@ -1415,22 +1422,55 @@
   // fallback on definite non-ambiguous declines.
   var topupBusy = false;
   var pendingTopupIdem = null;
+  var armedPreset = null;
+  var TOPUP_IDEM_KEY = 'armillary-topup-idem';
+  var TOPUP_IDEM_TTL_MS = 10 * 60000;
+  function clearArmedPreset() {
+    if (!armedPreset) return;
+    if (armedPreset.btn) {
+      armedPreset.btn.classList.remove('armed');
+      armedPreset.btn.textContent = '$' + dollars(armedPreset.amt, 0);
+    }
+    armedPreset = null;
+  }
   function setTopupButtonsDisabled(disabled) {
     view.querySelectorAll('[data-quick-topup],[data-topup],[data-buy]').forEach(function (el) {
       el.disabled = !!disabled;
     });
   }
-  var TOPUP_IDEM_TTL_MS = 10 * 60000;
+  function readStoredIdem() {
+    try {
+      var raw = localStorage.getItem(TOPUP_IDEM_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.key && parsed.amount && (Date.now() - parsed.at) < TOPUP_IDEM_TTL_MS) {
+          return parsed;
+        }
+      }
+    } catch (e) {}
+    if (pendingTopupIdem && (Date.now() - pendingTopupIdem.at) < TOPUP_IDEM_TTL_MS) return pendingTopupIdem;
+    return null;
+  }
+  function writeStoredIdem(obj) {
+    pendingTopupIdem = obj;
+    try {
+      if (obj) localStorage.setItem(TOPUP_IDEM_KEY, JSON.stringify(obj));
+      else localStorage.removeItem(TOPUP_IDEM_KEY);
+    } catch (e) {}
+  }
   function nextTopupIdem(amount) {
-    if (pendingTopupIdem && pendingTopupIdem.amount === amount && (Date.now() - pendingTopupIdem.at) < TOPUP_IDEM_TTL_MS) {
-      return pendingTopupIdem.key;
+    var cur = readStoredIdem();
+    if (cur && cur.amount === amount) {
+      pendingTopupIdem = cur;
+      return cur.key;
     }
     var key = 'arm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
-    pendingTopupIdem = { amount: amount, key: key, at: Date.now() };
+    writeStoredIdem({ amount: amount, key: key, at: Date.now() });
     return key;
   }
   function startInSituTopup(amount, btn) {
     if (topupBusy) return;
+    clearArmedPreset();
     topupBusy = true;
     var label = btn ? btn.textContent : '';
     setTopupButtonsDisabled(true);
@@ -1446,19 +1486,19 @@
     post('/topup', { rail: 'stored-card', amount: amount, idempotency_key: idem, wait: true }).then(function (r) {
       finish();
       if (r && r.status === 'paid') {
-        pendingTopupIdem = null;
+        writeStoredIdem(null);
         watchSaid = { text: 'Payment received: $' + dollars(r.credited || amount) + ' added.', cls: 'pos' };
         say('Added $' + dollars(r.credited || amount) + ' to your balance');
         held = [statusEl.innerHTML, statusEl.className];
         later();
       } else if (r && r.status === 'pending') {
-        pendingTopupIdem = null;
+        // keep idempotency key so a user retry while processing never double-charges
         watchSaid = { text: r.message || 'Charge is processing. Balance updates shortly.', cls: '' };
         say(r.message || 'Charge is processing; check your balance shortly');
         held = [statusEl.innerHTML, statusEl.className];
         later();
       } else if (r && r.status === 'requires_action' && webUrl(r.url)) {
-        pendingTopupIdem = null;
+        // keep idempotency key until confirmation resolves or TTL expires
         statusEl.innerHTML = esc(r.message || 'Card confirmation required.') +
           ' <a href="' + esc(webUrl(r.url)) + '" target="_blank" rel="noopener">Confirm payment</a>';
         statusEl.className = 'status';
@@ -1469,9 +1509,10 @@
       }
     }).catch(function (e) {
       finish();
+      var definite = !!(e && e.data && e.data.ambiguous === false);
       var canFallback = !!(e && e.data && e.data.fallback_available === true && !e.data.ambiguous);
+      if (definite) writeStoredIdem(null);
       if (canFallback) {
-        pendingTopupIdem = null;
         statusEl.innerHTML = esc(e.message || 'Saved card charge failed') +
           ' <button type="button" data-fallback-checkout="' + esc(String(amount)) + '">Use Stripe checkout</button>';
         statusEl.className = 'status bad';
@@ -2172,9 +2213,23 @@
       var qRailEl = view.querySelector('input[name="rail"]:checked');
       var qRail = qRailEl ? qRailEl.value : 'stripe';
       if (!qamt || qamt <= 0) { say('amount: dollars above zero', true); return; }
-      if (qRail === 'stored-card') startInSituTopup(qamt, b);
-      else startCheckout({ rail: qRail, amount: qamt }, b);
+      if (qRail === 'stored-card') {
+        if (armedPreset && armedPreset.amt === qamt && armedPreset.btn === b) {
+          clearArmedPreset();
+          startInSituTopup(qamt, b);
+        } else {
+          clearArmedPreset();
+          armedPreset = { amt: qamt, btn: b };
+          b.classList.add('armed');
+          b.textContent = 'Charge $' + dollars(qamt, 0) + '?';
+          say('Click again to charge $' + dollars(qamt, 0) + ' to your saved card');
+        }
+      } else {
+        clearArmedPreset();
+        startCheckout({ rail: qRail, amount: qamt }, b);
+      }
     } else if (d.topup) {
+      clearArmedPreset();
       var amount = micro(document.getElementById('t-amount').value);
       var railEl = view.querySelector('input[name="rail"]:checked');
       var railVal = railEl ? railEl.value : 'stripe';
@@ -2604,23 +2659,40 @@
     var famt = Number(fb.dataset.fallbackCheckout || 0);
     if (famt > 0) startCheckout({ rail: 'stripe', amount: famt }, fb);
   });
+  function applyTheme(t) {
+    if (t === 'dark' || t === 'light') {
+      document.documentElement.setAttribute('data-theme', t);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+  }
   var themeBtn = document.getElementById('theme-toggle');
   if (themeBtn) {
     themeBtn.addEventListener('click', function () {
-      var cur = document.documentElement.getAttribute('data-theme');
-      var isDark = cur === 'dark' || (!cur && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
       var next = isDark ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
+      applyTheme(next);
       try { localStorage.setItem('grubbery-theme', next); } catch (e) {}
+      try { window.dispatchEvent(new CustomEvent('grubbery-theme-sync', { detail: { theme: next } })); } catch (e) {}
+      fetch('/grubbery/tiles/launcher', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ theme: next }),
+      }).catch(function () {});
     });
   }
   window.addEventListener('storage', function (ev) {
     if (ev.key !== 'grubbery-theme') return;
-    if (ev.newValue === 'dark' || ev.newValue === 'light') {
-      document.documentElement.setAttribute('data-theme', ev.newValue);
-    } else {
-      document.documentElement.removeAttribute('data-theme');
-    }
+    applyTheme(ev.newValue);
+  });
+  window.addEventListener('grubbery-theme-sync', function (ev) {
+    var t = ev && ev.detail && ev.detail.theme;
+    if (t === 'dark' || t === 'light') applyTheme(t);
+  });
+  document.addEventListener('click', function (ev) {
+    if (!armedPreset) return;
+    if (armedPreset.btn && ev.target && armedPreset.btn.contains(ev.target)) return;
+    clearArmedPreset();
   });
 
   boot();

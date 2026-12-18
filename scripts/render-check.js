@@ -225,22 +225,42 @@ wUnlinked.topup.stored_card.linked = false;
 var popFallback = w.renderPopover(wUnlinked, { rail: 'stripe', statusText: 'Declined', statusTone: 'bad', fallbackAmount: 5000000 });
 is(popFallback.indexOf('Saved card') < 0 && popFallback.indexOf('Top up') > 0 && popFallback.indexOf('data-armw-fallback="5000000"') > 0,
   'widget popover falls back to Stripe checkout rail and renders fallback CTA on decline');
+is(popLinked.indexOf('role="tab"') > 0 && popLinked.indexOf('aria-selected="true"') > 0,
+  'widget rail selector carries ARIA tab roles and selected state');
+var errBadge = w.renderBadge(null, { loadError: true });
+is(errBadge.indexOf('Billing unavailable') > 0 && errBadge.indexOf('data-armw-retry="1"') > 0 && errBadge.indexOf('Set up AI') < 0,
+  'widget shows error state instead of setup prompt when usage fetch fails');
 
-// double-charge & popover-dismissal regression checks
+// remote vendor usage_30d and 20-row remote status floor checks
+var gU30 = r.usageGaugeData({ vendor: '~nisfeb', balance: 2000000, usage_30d: { spent: 8000000, requests: 42, tokens: 12000 }, ledger: [] }, now);
+is(gU30.percent === 20 && gU30.tone === 'low' && gU30.spent30 === 8000000 && gU30.tokens30 === 12000 && gU30.floor === false,
+  'usageGaugeData prefers compact usage_30d from remote status.json');
+var twenty = []; for (var j = 0; j < 20; j++) twenty.push(rows[1]);
+var gRem20 = r.usageGaugeData({ vendor: '~nisfeb', balance: 2000000, ledger: twenty }, now);
+is(gRem20.floor === true, 'usageGaugeData marks 20-row recent remote ledger as a floor');
+
+// double-charge, shared localStorage idempotency, mount cleanup & popover-dismissal checks
 var widgetSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/widget.js', 'utf8');
 is(widgetSrc.indexOf('ev._armwInside') > 0 && widgetSrc.indexOf('composedPath') > 0,
   'widget protects in-popover clicks from closing the popover on re-render');
-is(widgetSrc.indexOf('!err.data.ambiguous') > 0 && widgetSrc.indexOf('nextIdemKey') > 0 && widgetSrc.indexOf('IDEM_TTL_MS') > 0,
-  'widget guards fallback against ambiguous failures and expires idempotency keys');
-is(jsSrc.indexOf('var topupBusy') > 0 && jsSrc.indexOf('!e.data.ambiguous') > 0 && jsSrc.indexOf('nextTopupIdem') > 0 && jsSrc.indexOf('TOPUP_IDEM_TTL_MS') > 0,
-  'armillary.js guards concurrent top-ups, expires idempotency keys, and suppresses fallback on ambiguous errors');
+is(widgetSrc.indexOf('!err.data.ambiguous') > 0 && widgetSrc.indexOf('nextIdemKey') > 0 && widgetSrc.indexOf('IDEM_TTL_MS') > 0 && widgetSrc.indexOf('armillary-topup-idem') > 0,
+  'widget guards fallback against ambiguous failures and shares localStorage idempotency keys');
+is(widgetSrc.indexOf('container.__armw') > 0 && widgetSrc.indexOf('armw-sr-live') > 0,
+  'widget cleans up prior mounts and keeps a persistent aria-live region');
+is(jsSrc.indexOf('var topupBusy') > 0 && jsSrc.indexOf('!e.data.ambiguous') > 0 && jsSrc.indexOf('nextTopupIdem') > 0 && jsSrc.indexOf('TOPUP_IDEM_TTL_MS') > 0 && jsSrc.indexOf('armillary-topup-idem') > 0,
+  'armillary.js guards concurrent top-ups, shares localStorage idempotency keys, and suppresses fallback on ambiguous errors');
+is(jsSrc.indexOf('grubbery-theme-sync') > 0 && jsSrc.indexOf('/grubbery/tiles/launcher') > 0 && jsSrc.indexOf('armedPreset') > 0,
+  'armillary.js syncs Grubbery theme bidirectionally and confirms saved-card presets');
 
 // Grubbery visual language & smoke-test markup invariants
 var htmlSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/armillary.html', 'utf8');
 var cssSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/armillary.css', 'utf8');
+var retSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/return.html', 'utf8');
 is(htmlSrc.indexOf('grubbery-theme') > 0 && htmlSrc.indexOf('id="theme-toggle"') > 0 && htmlSrc.indexOf('id="mode"') > 0 && htmlSrc.indexOf('id="admin-note"') > 0,
   'armillary.html syncs Grubbery theme and preserves navigation/provider controls');
-is(cssSrc.indexOf('#f5f4f0') > 0 && cssSrc.indexOf('#5b46c4') > 0 && cssSrc.indexOf('html[data-theme="dark"]') > 0,
-  'armillary.css uses Grubbery visual tokens and dark theme support');
+is(cssSrc.indexOf('#f5f4f0') > 0 && cssSrc.indexOf('#5b46c4') > 0 && cssSrc.indexOf('html[data-theme="dark"]') > 0 && cssSrc.indexOf('prefers-color-scheme') < 0,
+  'armillary.css uses Grubbery visual tokens and defaults to light like Grubbery');
+is(retSrc.indexOf('href="/apps/armillary"') < 0 && retSrc.indexOf('prefers-color-scheme') < 0,
+  'return.html omits vendor-origin owner link and defaults to light like Grubbery');
 
 console.log('render-check ok');

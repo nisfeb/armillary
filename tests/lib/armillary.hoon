@@ -1625,11 +1625,12 @@
   =/  pub=json  (en-host-billing-public:arm hb1)
   ;:  weld
     (expect !>((safe-billing-url:arm 'https://join.infinitum.systems/api/topup' 500)))
-    (expect !>((safe-billing-url:arm 'http://127.0.0.1:4100/topup' 500)))
-    (expect !>((safe-billing-url:arm 'http://localhost:8080/topup' 500)))
-    (expect !>((safe-billing-url:arm 'http://[::1]:8080/topup' 500)))
-    (expect !>(!(safe-billing-url:arm 'http://localhost:x@evil.com/topup' 500)))
-    (expect !>(!(safe-billing-url:arm 'http://localhost:abc/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'http://127.0.0.1:4100/topup' 500)))
+    (expect !>((safe-billing-url-mode:arm 'http://127.0.0.1:4100/topup' 500 &)))
+    (expect !>((safe-billing-url-mode:arm 'http://localhost:8080/topup' 500 &)))
+    (expect !>((safe-billing-url-mode:arm 'http://[::1]:8080/topup' 500 &)))
+    (expect !>(!(safe-billing-url-mode:arm 'http://localhost:x@evil.com/topup' 500 &)))
+    (expect !>(!(safe-billing-url-mode:arm 'http://localhost:abc/topup' 500 &)))
     (expect !>(!(safe-billing-url:arm 'https://user@evil.com/topup' 500)))
     (expect !>(!(safe-billing-url:arm 'https://169.254.169.254/latest' 500)))
     (expect !>(!(safe-billing-url:arm 'https://10.0.0.1/topup' 500)))
@@ -1679,6 +1680,16 @@
     %-  jo
     '{"balance":6000000,"daily":{"days":2,"series":[{"day":"2026-09-18","spent":2500000,"requests":4,"in":400,"out":100},{"day":"2026-09-19","spent":1500000,"requests":2,"in":300,"out":200}]},"ledger":[]}'
   =/  daily-sum=json  (usage-summary:arm ~zod '~nisfeb' | daily-vw empty-host-billing:arm 5.000.000 t0)
+  ::  remote status view carrying compact usage_30d and min_topup
+  =/  u30-vw=json
+    %-  jo
+    '{"balance":2000000,"min_topup":10000000,"usage_30d":{"spent":8000000,"requests":42,"in":9000,"out":3000,"tokens":12000},"ledger":[]}'
+  =/  u30-sum=json  (usage-summary:arm ~zod '~nisfeb' | u30-vw empty-host-billing:arm 5.000.000 t0)
+  ::  20-row remote status view from an older vendor (no usage_30d/daily) sets floor=true
+  =/  row20=json  (jo '{"kind":"debit","amount":100000,"in":50,"out":25,"at":"2026-09-19T20:00:00Z"}')
+  =/  twenty=(list json)  (reap 20 row20)
+  =/  old-rem-vw=json  (pairs:enjs:format ~[['balance' (en-num:arm 3.000.000)] ['ledger' a+twenty]])
+  =/  old-rem-sum=json  (usage-summary:arm ~zod '~nisfeb' | old-rem-vw empty-host-billing:arm 5.000.000 t0)
   =/  free-sum=json  (usage-summary:arm ~zod '~zod' & (jo '{"balance":0,"ledger":[]}') empty-host-billing:arm 5.000.000 t0)
   ;:  weld
     (expect-eq !>('$0.00') !>((format-usd:arm --0 |)))
@@ -1699,6 +1710,16 @@
     (expect-eq !>(4.000.000) !>((gn:arm (gj:arm daily-sum 'gauge') 'spent_30d')))
     (expect-eq !>(1.000) !>((gn:arm (gj:arm daily-sum 'gauge') 'tokens_30d')))
     (expect-eq !>(%.n) !>((gb:arm (gj:arm daily-sum 'gauge') 'floor')))
+    ::  usage_30d preferred over ledger (2.00 / (2.00 + 8.00) = 20% -> low, floor=false, min_topup=10M)
+    (expect-eq !>(20) !>((gn:arm (gj:arm u30-sum 'gauge') 'percent')))
+    (expect-eq !>('low') !>((gs:arm u30-sum 'status')))
+    (expect-eq !>(42) !>((gn:arm (gj:arm u30-sum 'gauge') 'requests_30d')))
+    (expect-eq !>(12.000) !>((gn:arm (gj:arm u30-sum 'gauge') 'tokens_30d')))
+    (expect-eq !>(%.n) !>((gb:arm (gj:arm u30-sum 'gauge') 'floor')))
+    (expect-eq !>(10.000.000) !>((gn:arm (gj:arm u30-sum 'topup') 'min_topup')))
+    ::  20-row remote status without usage_30d/daily sets floor=true
+    (expect-eq !>(2.000.000) !>((gn:arm (gj:arm old-rem-sum 'gauge') 'spent_30d')))
+    (expect-eq !>(%.y) !>((gb:arm (gj:arm old-rem-sum 'gauge') 'floor')))
     ::  lease object whitelists only usage/limit/disabled, stripping key/hash
     (expect-eq !>(500.000) !>((gn:arm ls 'usage')))
     (expect-eq !>(3.500.000) !>((gn:arm ls 'limit')))
@@ -1728,11 +1749,19 @@
   =/  p-xss   (parse-stored-card-resp:arm 200 '{"status":"requires_action","checkout_url":"javascript:alert(1)"}' 5.000.000)
   =/  p-fb    (parse-stored-card-resp:arm 409 '{"code":"no_payment_method","message":"No card on file"}' 5.000.000)
   =/  p-dec   (parse-stored-card-resp:arm 402 '{"error":{"message":"Card declined"}}' 5.000.000)
+  =/  p-401   (parse-stored-card-resp:arm 401 '{"error":{"message":"Invalid token"}}' 5.000.000)
+  =/  p-403   (parse-stored-card-resp:arm 403 '' 5.000.000)
   =/  p-500   (parse-stored-card-resp:arm 500 '{"error":{"message":"Upstream timeout"},"fallback":true}' 5.000.000)
   =/  p-0     (parse-stored-card-resp:arm 0 '' 5.000.000)
-  =/  ik1     (topup-idem-key:arm ~zod 5.000.000 t0)
-  =/  ik2     (topup-idem-key:arm ~zod 5.000.000 (add t0 ~s10))
-  =/  ik3     (topup-idem-key:arm ~zod 5.000.000 (add t0 ~m2))
+  ::  rolling 24h budget enforcement
+  =/  b0=json  [%a ~]
+  =/  b1=json  (reserve-topup-budget:arm b0 500.000.000 'k1' t0)
+  =/  b2=json  (reserve-topup-budget:arm b1 500.000.000 'k2' (add t0 ~h1))
+  =/  b-over   (check-topup-budget:arm b2 1.000.000 'k3' (add t0 ~h2))
+  =/  b-retry  (check-topup-budget:arm b2 500.000.000 'k2' (add t0 ~h2))
+  =/  b-rel    (release-topup-budget:arm b2 'k2' (add t0 ~h2))
+  =/  b-after  (check-topup-budget:arm b-rel 500.000.000 'k3' (add t0 ~h2))
+  =/  b-exp    (check-topup-budget:arm b2 500.000.000 'k3' (add t0 ~d2))
   ;:  weld
     (expect !>((taken r1)))
     (expect !>((taken r2)))
@@ -1746,15 +1775,18 @@
     (expect !>(?=(%refused -.p-http)))
     (expect !>(?=(%refused -.p-xss)))
     (expect-eq !>([%fallback 'No card on file']) !>(p-fb))
-    ::  definite 402 decline is non-ambiguous (fallback_available=true)
+    ::  definite 402/401/403 refusals are non-ambiguous (fallback_available=true)
     (expect-eq !>([%refused 402 'Card declined' |]) !>(p-dec))
+    (expect-eq !>([%refused 502 'Invalid token' |]) !>(p-401))
+    (expect-eq !>([%refused 502 'host billing rejected the token' |]) !>(p-403))
     ::  ambiguous 500 (even with fallback:true) or timeout sets ambiguous=true
     (expect-eq !>([%refused 502 'Upstream timeout' &]) !>(p-500))
     (expect !>(?=(%refused -.p-0)))
     (expect !>(?:(?=(%refused -.p-0) ambiguous.p-0 |)))
-    ::  fallback idempotency key is stable inside a 60s bucket and rotates after
-    (expect-eq !>(ik1) !>(ik2))
-    (expect !>(!=(ik1 ik3)))
-    (expect !>((id-ok:arm ik1)))
+    ::  daily cap blocks $1,001 in 24h, allows idempotent retry, release, and 24h expiry
+    (expect !>((refused b-over)))
+    (expect !>((taken b-retry)))
+    (expect !>((taken b-after)))
+    (expect !>((taken b-exp)))
   ==
 --

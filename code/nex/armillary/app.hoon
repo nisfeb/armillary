@@ -123,6 +123,7 @@
           [%fall %& [/ %'view.json'] [[/ %json] [%o ~]]]
           [%fall %& [/ %'client.json'] [[/ %json] client-starter]]
           [%fall %& [/ %'host-billing.json'] [[/ %json] (en-host-billing-full:arm empty-host-billing:arm)]]
+          [%fall %& [/ %'topup-budget.json'] [[/ %json] [%a ~]]]
           [%over %& [/ %'topup-lock.json'] [[/ %json] [%o ~]]]
           [%fall %& [/beacon %rev] [[/ %json] (numb:enjs:format 0)]]
           [%fall %& [/tr %last] [[/ %json] [%o ~]]]
@@ -1625,6 +1626,9 @@
   ::  ninety days of the account's use, a row a day, for its Data view:
   ::  the ledger in the view is the newest fifty rows only
   =/  daily=json  (daily-usage:arm (turn rows |=([n=@ta r=row:arm] r)) now 90 |)
+  =/  u30=json  (sum-daily-30:arm daily)
+  =/  min-t0=@ud  (gn:arm sj 'min_topup')
+  =/  min-t=@ud  ?:((gth min-t0 0) min-t0 5.000.000)
   =/  vj=json  (en-view:arm v)
   =?  vj  ?=([%o *] vj)
     :-  %o
@@ -1632,6 +1636,8 @@
     :~  ['suggested' sug]
         ['search_offered' b+!=('' (gs:arm bj 'key'))]
         ['daily' daily]
+        ['usage_30d' u30]
+        ['min_topup' (en-num:arm min-t)]
     ==
   ::  status.json is what a customer reads on every pass: the view less
   ::  the daily series, with the newest twenty ledger rows and the
@@ -8130,7 +8136,8 @@
     ;<  ~  bind:m  (note 'set-host-billing' & 'cleared' '' --0)
     (pure:m &)
   =/  incoming=json  (gj:arm jon 'doc')
-  =/  got  (de-host-billing:arm incoming)
+  ;<  s=settings:arm  bind:m  (settings-of 0)
+  =/  got  (de-host-billing-with:arm incoming ?=(%stub mode.s))
   ?:  ?=(%| -.got)  (refuse 'set-host-billing' p.got '')
   =/  merged=host-billing:arm  (merge-host-billing:arm p.got incoming cur)
   =/  doc=json  (en-host-billing-full:arm merged)
@@ -8153,7 +8160,8 @@
   |=  [eyre-id=@ta jon=json]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  =/  got  (de-host-billing:arm jon)
+  ;<  s=settings:arm  bind:m  (settings-of 1)
+  =/  got  (de-host-billing-with:arm jon ?=(%stub mode.s))
   ?:  ?=(%| -.got)  (send-err eyre-id 400 p.got)
   ;<  curj=json  bind:m  (read-json (rf 1 / %'host-billing.json'))
   =/  cur=host-billing:arm  (de-host-billing-stored:arm curj)
@@ -8193,7 +8201,7 @@
   =/  hb=host-billing:arm  (de-host-billing-stored:arm hbj)
   ;<  s=settings:arm  bind:m  (settings-of 1)
   =/  vtxt=@t  (gs:arm vj 'ship')
-  =/  min-t=@ud  ?:(=(vtxt (scot %p our)) min-topup.s 5.000.000)
+  =/  min-t=@ud  ?:(=(vtxt (scot %p our)) min-topup.s 0)
   (send-json eyre-id 200 (usage-summary:arm our vtxt free doc hb min-t now))
 ::  +serve-topup: in-situ token top-up endpoint. Charges the linked
 ::  Infinitum Systems stored card when available; falls back to Stripe
@@ -8221,25 +8229,30 @@
     (send-err eyre-id 409 'stored card billing is not linked')
   ?:  &(?=(%stored-card rail.req) !=('' plan.req))
     (send-err eyre-id 400 'stored-card top-up requires an amount, not a plan')
+  =/  card-amt-ok=?
+    &((gte amount.req min-stored-card-micro:arm) =(0 (mod amount.req 10.000)))
+  ?:  &(?=(%stored-card rail.req) (lth amount.req min-stored-card-micro:arm))
+    (send-err eyre-id 400 'amount: at least $1.00 for stored-card top-up')
+  ?:  &(?=(%stored-card rail.req) !=(0 (mod amount.req 10.000)))
+    (send-err eyre-id 400 'amount: whole cents required')
   =/  try-card=?
     ?|  ?=(%stored-card rail.req)
-        &(?=(%auto rail.req) linked =('' plan.req))
+        &(?=(%auto rail.req) linked =('' plan.req) card-amt-ok)
     ==
   ?.  try-card
     =/  crail=@t  ?:(?=(%btcpay rail.req) 'btcpay' 'stripe')
     (start-topup-checkout eyre-id u.vendor crail plan.req amount.req wait.req)
-  ?:  (lth amount.req min-stored-card-micro:arm)
-    (send-err eyre-id 400 'amount: at least $1.00 for stored-card top-up')
-  ?:  !=(0 (mod amount.req 10.000))
-    (send-err eyre-id 400 'amount: whole cents required')
+  ?:  =('' idem.req)
+    (send-err eyre-id 400 'idempotency_key: required for stored-card top-up')
+  ;<  s=settings:arm  bind:m  (settings-of 1)
+  ?.  (safe-billing-url-mode:arm url.hb max-url:arm ?=(%stub mode.s))
+    (send-err eyre-id 409 'host billing URL must use https:// in live mode')
   ;<  lock-n=@t  bind:m  fresh-nonce
-  ;<  lock-got=(each ~ [code=@ud why=@t])  bind:m  (acquire-topup-lock lock-n)
+  ;<  lock-got=(each ~ [code=@ud why=@t])  bind:m
+    (acquire-topup-lock lock-n amount.req idem.req)
   ?:  ?=(%| -.lock-got)
     (send-err eyre-id code.p.lock-got why.p.lock-got)
-  ;<  now=@da  bind:m  get-time:io
-  =/  idem=@t
-    ?.  =('' idem.req)  idem.req
-    (topup-idem-key:arm our amount.req now)
+  =/  idem=@t  idem.req
   =/  vtxt=@t  (scot %p u.vendor)
   =/  payload=json  (en-stored-card-req:arm our vtxt plan.req amount.req idem)
   =/  heads=(list [@t @t])
@@ -8249,14 +8262,21 @@
     ==
   ;<  res=[status=@ud body=@t]  bind:m
     (fetch [%'POST' url.hb heads `(as-octs:mimes:html (en:json:html payload))])
-  ;<  ~  bind:m  (release-topup-lock lock-n)
   =/  out=stored-card-outcome:arm
     (parse-stored-card-resp:arm status.res body.res amount.req)
+  =/  rel-budget=?
+    ?|  ?=(%fallback -.out)
+        &(?=(%refused -.out) !ambiguous.out)
+    ==
+  ;<  ~  bind:m  (release-topup-lock lock-n idem rel-budget)
   ?-    -.out
       %paid
-    ;<  ~  bind:m  (poke-note 1 'topup.stored-card' & '')
+    =/  ok-note=@t
+      (clip-cord:arm (rap 3 (format-usd:arm (sun:si credited.out) |) ' ' charge-id.out ~) 200)
+    ;<  ~  bind:m  (poke-note 1 'topup.stored-card' & ok-note)
+    ;<  pre=json  bind:m  (read-json (rf 1 / %'view.json'))
+    =/  was-fetched=@t  (gs:arm pre 'fetched')
     ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
-    =/  was-fetched=@t  (gs:arm vw 'fetched')
     =/  base=(list [@t json])
       :~  ['ok' b+&]
           ['method' s+'stored-card']
@@ -8307,7 +8327,7 @@
         ['nonce' s+idem]
     ==
       %fallback
-    ;<  ~  bind:m  (poke-note 1 'topup.stored-card' | msg.out)
+    ;<  ~  bind:m  (poke-note 1 'topup.stored-card' | (clip-cord:arm msg.out 200))
     ?:  ?=(%auto rail.req)
       (start-topup-checkout eyre-id u.vendor 'stripe' plan.req amount.req wait.req)
     %^  send-json  eyre-id  409
@@ -8317,7 +8337,7 @@
         ['ambiguous' b+|]
     ==
       %refused
-    ;<  ~  bind:m  (poke-note 1 'topup.stored-card' | msg.out)
+    ;<  ~  bind:m  (poke-note 1 'topup.stored-card' | (clip-cord:arm msg.out 200))
     %^  send-json  eyre-id  status.out
     %-  pairs:enjs:format
     :~  ['error' (pairs:enjs:format ~[['message' s+msg.out]])]
@@ -8369,10 +8389,12 @@
       ['url' s+(gs:arm u.got 'url')]
       ['status' s+status]
   ==
-::  +do-topup-lock: single-writer lock for in-flight stored-card top-ups,
-::  preventing concurrent cross-tab or widget+page double charges. Locks
-::  auto-expire after three minutes (exceeding the two-minute fetch
-::  deadline) and clear on clean reload (%over).
+::  +do-topup-lock: single-writer lock and rolling 24h budget gate for
+::  in-flight stored-card top-ups, preventing concurrent cross-tab or
+::  widget+page double charges and runaway charge loops. Locks expire
+::  after three minutes (exceeding the two-minute fetch deadline) and
+::  clear on clean reload (%over); /topup-budget.json is %fall so daily
+::  totals survive reloads.
 ::
 ++  do-topup-lock
   |=  jon=json
@@ -8382,56 +8404,95 @@
   ?:  =('' n)  (pure:m |)
   ;<  cur=json  bind:m  (read-json (rf 0 / %'topup-lock.json'))
   =/  owner=@t  (gs:arm cur 'owner')
+  ;<  now=@da  bind:m  get-time:io
   ?:  (gb:arm jon 'release')
     ?.  =(owner n)  (pure:m |)
+    ;<  ~  bind:m
+      ?.  (gb:arm jon 'release_budget')  (pure:(fiber:fiber:nexus ,~) ~)
+      =/  idem=@t  (gs:arm jon 'idem')
+      ?:  =('' idem)  (pure:(fiber:fiber:nexus ,~) ~)
+      ;<  bj=json  bind:(fiber:fiber:nexus ,~)  (read-json (rf 0 / %'topup-budget.json'))
+      (over:io (rf 0 / %'topup-budget.json') [[/ %json] (release-topup-budget:arm bj idem now)])
     ;<  ~  bind:m  (over:io (rf 0 / %'topup-lock.json') [[/ %json] [%o ~]])
     (pure:m |)
-  ;<  now=@da  bind:m  get-time:io
   =/  at=(unit @da)  (gt:arm cur 'at')
+  =/  gj=json  (gj:arm cur 'grants')
+  =/  gm=(map @t json)  ?:(?=([%o *] gj) p.gj ~)
   ?:  &(!=('' owner) !=(owner n) ?=(^ at) (lth now (add u.at ~m3)))
-    =/  gj=json  (gj:arm cur 'grants')
-    =/  gm=(map @t json)  ?:(?=([%o *] gj) p.gj ~)
+    =/  den=json
+      (pairs:enjs:format ~[['ok' b+|] ['code' (en-num:arm 409)] ['why' s+'a stored-card top-up is already in progress']])
     =/  next=json
       %-  pairs:enjs:format
       :~  ['owner' s+owner]
           ['at' (en-time:arm u.at)]
-          ['grants' [%o (~(put by gm) n b+|)]]
+          ['grants' [%o (~(put by gm) n den)]]
       ==
     ;<  ~  bind:m  (over:io (rf 0 / %'topup-lock.json') [[/ %json] next])
     (pure:m |)
+  =/  amt=@ud  (gn:arm jon 'amount')
+  =/  idem=@t  (gs:arm jon 'idem')
+  ;<  bj=json  bind:m  (read-json (rf 0 / %'topup-budget.json'))
+  =/  cap  (check-topup-budget:arm bj amt idem now)
+  ?:  ?=(%| -.cap)
+    =/  den=json
+      (pairs:enjs:format ~[['ok' b+|] ['code' (en-num:arm 429)] ['why' s+p.cap]])
+    =/  next=json
+      %-  pairs:enjs:format
+      :~  ['owner' s+'']
+          ['grants' [%o (~(put by gm) n den)]]
+      ==
+    ;<  ~  bind:m  (over:io (rf 0 / %'topup-lock.json') [[/ %json] next])
+    (pure:m |)
+  ;<  ~  bind:m
+    (over:io (rf 0 / %'topup-budget.json') [[/ %json] (reserve-topup-budget:arm bj amt idem now)])
   =/  next=json
     %-  pairs:enjs:format
     :~  ['owner' s+n]
         ['at' (en-time:arm now)]
-        ['grants' (pairs:enjs:format ~[[n b+&]])]
+        ['grants' (pairs:enjs:format ~[[n (pairs:enjs:format ~[['ok' b+&]])]])]
     ==
   ;<  ~  bind:m  (over:io (rf 0 / %'topup-lock.json') [[/ %json] next])
   (pure:m |)
 ++  acquire-topup-lock
-  |=  n=@t
+  |=  [n=@t amount=@ud idem=@t]
   =/  m  (fiber:fiber:nexus ,(each ~ [code=@ud why=@t]))
   ^-  form:m
   ;<  ~  bind:m
-    (poke-writer 1 (pairs:enjs:format ~[['op' s+'topup-lock'] ['nonce' s+n]]))
-  (await-topup-lock n 30)
+    %+  poke-writer  1
+    %-  pairs:enjs:format
+    :~  ['op' s+'topup-lock']
+        ['nonce' s+n]
+        ['amount' (en-num:arm amount)]
+        ['idem' s+idem]
+    ==
+  (await-topup-lock n idem 30)
 ++  await-topup-lock
-  |=  [n=@t left=@ud]
+  |=  [n=@t idem=@t left=@ud]
   =/  m  (fiber:fiber:nexus ,(each ~ [code=@ud why=@t]))
   ^-  form:m
   ;<  doc=json  bind:m  (read-json (rf 1 / %'topup-lock.json'))
   =/  gj=json  (gj:arm doc 'grants')
   =/  verdict=json  (gj:arm gj n)
-  ?:  ?=([%b *] verdict)
-    ?:  p.verdict  (pure:m [%& ~])
-    (pure:m [%| 409 'a stored-card top-up is already in progress'])
+  ?:  ?=([%o *] verdict)
+    ?:  (gb:arm verdict 'ok')  (pure:m [%& ~])
+    =/  code=@ud  (gn:arm verdict 'code')
+    =/  why=@t  (gs:arm verdict 'why')
+    (pure:m [%| ?:((gth code 0) code 409) ?:(=('' why) 'a stored-card top-up is already in progress' why)])
   ?:  =(0 left)
-    ;<  ~  bind:m  (release-topup-lock n)
+    ;<  ~  bind:m  (release-topup-lock n idem |)
     (pure:m [%| 503 'busy: try again'])
   ;<  ~  bind:m  (nap (div ~s1 10))
-  (await-topup-lock n (dec left))
+  (await-topup-lock n idem (dec left))
 ++  release-topup-lock
-  |=  n=@t
+  |=  [n=@t idem=@t rel-budget=?]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  (poke-writer 1 (pairs:enjs:format ~[['op' s+'topup-lock'] ['nonce' s+n] ['release' b+&]]))
+  %+  poke-writer  1
+  %-  pairs:enjs:format
+  :~  ['op' s+'topup-lock']
+      ['nonce' s+n]
+      ['idem' s+idem]
+      ['release' b+&]
+      ['release_budget' b+rel-budget]
+  ==
 --
