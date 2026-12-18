@@ -162,4 +162,85 @@ is(refreshBlock.indexOf("api('/plans?own=1'") > 0 && refreshBlock.indexOf("api('
   'provider mode views read local plans and catalog (?own=1)');
 is(refreshBlock.indexOf('if (refreshing)') < 0 && refreshBlock.indexOf('++refreshGen') > 0 && refreshBlock.indexOf('viewAbort.abort()') > 0,
   'refresh uses generation counter and AbortController instead of a blocking lock');
+
+// redesigned UI: usage gauge, Grubbery visual tokens, stored-card vs Stripe checkout
+var gd = r.usageGaugeData({ balance: 3500000, ledger: [
+  { kind: 'credit', amount: 50000000, at: '2026-01-01T00:00:00Z' },
+  { kind: 'debit', amount: 1500000, in: 1000, out: 500, at: '2026-09-20T00:00:00Z' },
+] }, now);
+is(gd.percent === 70 && gd.tone === 'ok' && gd.statusLabel === 'Healthy', 'gauge computes 70% healthy remaining share without lifetime-credit drift');
+var gdLow = r.usageGaugeData({ balance: 500000, ledger: [{ kind: 'credit', amount: 5000000, at: '2026-09-01T00:00:00Z' }] }, now);
+is(gdLow.tone === 'low' && gdLow.statusLabel === 'Low balance', 'under $1 balance is marked low');
+var gdEmpty = r.usageGaugeData({ balance: 0, ledger: [] }, now);
+is(gdEmpty.percent === 0 && gdEmpty.tone === 'empty', 'zero balance renders empty gauge');
+var gdClosed = r.usageGaugeData({ balance: 5000000, closed: true, ledger: [] }, now);
+is(gdClosed.percent === 0 && gdClosed.tone === 'closed', 'closed account tone aligns with Hoon');
+var gdFree = r.usageGaugeData({ free: true, balance: 0, ledger: [] }, now);
+is(gdFree.percent === 100 && gdFree.tone === 'free', 'free self-hosted ship renders unlimited gauge');
+var gdDaily = r.usageGaugeData({
+  balance: 6000000, ledger: fifty,
+  daily: { days: 2, series: [{ day: '2026-09-20', spent: 4000000, 'in': 700, out: 300 }] },
+}, now);
+is(gdDaily.percent === 60 && gdDaily.floor === false && gdDaily.tokens30 === 1000,
+  'usageGaugeData uses daily.series for spent30, tokens30, and floor=false when present');
+var gaugeHtml = r.usageGauge({ balance: 3500000, lease: { usage: 500000, limit: 3500000 }, ledger: rows }, now);
+is(gaugeHtml.indexOf('role="meter"') > 0 && gaugeHtml.indexOf('Direct lease:') > 0, 'usageGauge renders accessible meter and lease summary');
+var acctLinked = r.myAccount({
+  vendor: '~nisfeb', balance: 3500000, ledger: rows,
+  host_billing: { linked: true, provider: 'infinitum', label: 'Infinitum Systems', card_hint: 'Visa 4242' },
+}, []);
+is(acctLinked.indexOf('role="meter"') > 0 && acctLinked.indexOf('Token usage history') > 0, 'redesigned Account renders usage gauge and token usage history');
+is(acctLinked.indexOf('Infinitum Systems') > 0 && acctLinked.indexOf('Visa 4242') > 0 && acctLinked.indexOf('value="stored-card" checked') > 0,
+  'linked host billing defaults to Saved card in-situ top-up with card hint');
+var acctUnlinked = r.myAccount({ vendor: '~nisfeb', balance: 3500000, ledger: rows }, []);
+is(acctUnlinked.indexOf('value="stored-card"') < 0 && acctUnlinked.indexOf('value="stripe" checked') > 0,
+  'unlinked ship falls back to Stripe Card checkout rail by default');
+
+// embeddable widget (Grubbery Ask Jake usage + in-situ top-up hooks)
+var w = require('../code/nex/armillary/widget.js');
+is(w.formatUsd(3500000, false) === '$3.50' && w.formatUsd(500, false) === '<$0.01' && w.formatUsd(0, true) === 'Free', 'widget formats USD cleanly');
+is(w.parseDollarsToMicro('$10.50') === 10500000 && w.parseDollarsToMicro('abc') === null && w.parseDollarsToMicro('-5') === null, 'widget parses dollar input safely');
+is(w.webUrl('https://checkout.stripe.com/c/pay/cs_1') === 'https://checkout.stripe.com/c/pay/cs_1' && w.webUrl('javascript:alert(1)') === '', 'widget rejects non-http URLs');
+var wSample = {
+  configured: true, free: false, closed: false, funded: true,
+  balance: 3500000, balance_text: '$3.50', status: 'ok', app_url: '/apps/armillary',
+  gauge: { percent: 70, spent_30d: 1500000, tokens_30d: 12500, tone: 'ok' },
+  topup: {
+    available: true, method: 'stored-card', presets: [5000000, 10000000, 25000000],
+    stored_card: { linked: true, provider: 'infinitum', label: 'Infinitum Systems', card_hint: 'Visa 4242' },
+  },
+};
+var badge = w.renderBadge(wSample, { open: false });
+is(badge.indexOf('$3.50') > 0 && badge.indexOf('role="meter"') > 0 && badge.indexOf('data-armw-toggle="1"') > 0, 'widget badge renders balance, mini gauge, and top-up trigger');
+var popLinked = w.renderPopover(wSample, { rail: 'stored-card', amountText: '12.50' });
+is(popLinked.indexOf('Infinitum Systems') > 0 && popLinked.indexOf('Visa 4242') > 0 && popLinked.indexOf('Charge card') > 0 && popLinked.indexOf('data-armw-preset="5000000"') > 0 && popLinked.indexOf('value="12.50"') > 0,
+  'widget popover renders Infinitum saved-card instant top-up and preserves typed amount');
+var wFloor = JSON.parse(JSON.stringify(wSample));
+wFloor.gauge.floor = true;
+is(w.renderPopover(wFloor, { rail: 'stored-card' }).indexOf('$1.50+ used (30d)') > 0,
+  'widget popover appends + when 30-day usage is a ledger floor');
+var wUnlinked = JSON.parse(JSON.stringify(wSample));
+wUnlinked.topup.method = 'checkout';
+wUnlinked.topup.stored_card.linked = false;
+var popFallback = w.renderPopover(wUnlinked, { rail: 'stripe', statusText: 'Declined', statusTone: 'bad', fallbackAmount: 5000000 });
+is(popFallback.indexOf('Saved card') < 0 && popFallback.indexOf('Top up') > 0 && popFallback.indexOf('data-armw-fallback="5000000"') > 0,
+  'widget popover falls back to Stripe checkout rail and renders fallback CTA on decline');
+
+// double-charge & popover-dismissal regression checks
+var widgetSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/widget.js', 'utf8');
+is(widgetSrc.indexOf('ev._armwInside') > 0 && widgetSrc.indexOf('composedPath') > 0,
+  'widget protects in-popover clicks from closing the popover on re-render');
+is(widgetSrc.indexOf('!err.data.ambiguous') > 0 && widgetSrc.indexOf('nextIdemKey') > 0 && widgetSrc.indexOf('IDEM_TTL_MS') > 0,
+  'widget guards fallback against ambiguous failures and expires idempotency keys');
+is(jsSrc.indexOf('var topupBusy') > 0 && jsSrc.indexOf('!e.data.ambiguous') > 0 && jsSrc.indexOf('nextTopupIdem') > 0 && jsSrc.indexOf('TOPUP_IDEM_TTL_MS') > 0,
+  'armillary.js guards concurrent top-ups, expires idempotency keys, and suppresses fallback on ambiguous errors');
+
+// Grubbery visual language & smoke-test markup invariants
+var htmlSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/armillary.html', 'utf8');
+var cssSrc = fs.readFileSync(__dirname + '/../code/nex/armillary/armillary.css', 'utf8');
+is(htmlSrc.indexOf('grubbery-theme') > 0 && htmlSrc.indexOf('id="theme-toggle"') > 0 && htmlSrc.indexOf('id="mode"') > 0 && htmlSrc.indexOf('id="admin-note"') > 0,
+  'armillary.html syncs Grubbery theme and preserves navigation/provider controls');
+is(cssSrc.indexOf('#f5f4f0') > 0 && cssSrc.indexOf('#5b46c4') > 0 && cssSrc.indexOf('html[data-theme="dark"]') > 0,
+  'armillary.css uses Grubbery visual tokens and dark theme support');
+
 console.log('render-check ok');

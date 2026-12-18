@@ -1592,4 +1592,169 @@
     (expect-eq !>('') !>((gs:arm (gj:arm stripped 'models') 'default')))
     (expect-eq !>('or/zdr-1') !>((gs:arm (gj:arm stripped 'models') 'orrery_browsing')))
   ==
+++  test-host-billing-url-and-merge
+  =/  ok1  (de-host-billing:arm (jo '{"url":"https://join.infinitum.systems/api/armillary/topup","token":"tok_secret_1234","card_hint":"Visa 4242"}'))
+  =/  hb1=host-billing:arm  ?:(?=(%& -.ok1) p.ok1 empty-host-billing:arm)
+  ::  keep secret when URL is unchanged and token is blank
+  =/  upd-same-j=json  (jo '{"url":"https://join.infinitum.systems/api/armillary/topup","token":"","card_hint":"Visa 9999"}')
+  =/  upd-same  (de-host-billing:arm upd-same-j)
+  =/  m-same=host-billing:arm
+    (merge-host-billing:arm ?:(?=(%& -.upd-same) p.upd-same empty-host-billing:arm) upd-same-j hb1)
+  ::  round-tripping masked token on same URL preserves stored secret
+  =/  upd-mask-j=json  (jo '{"url":"https://join.infinitum.systems/api/armillary/topup","token":"••••1234","enabled":false}')
+  =/  upd-mask  (de-host-billing:arm upd-mask-j)
+  =/  m-mask=host-billing:arm
+    (merge-host-billing:arm ?:(?=(%& -.upd-mask) p.upd-mask empty-host-billing:arm) upd-mask-j hb1)
+  ::  omitting enabled on same URL preserves disabled state
+  =/  upd-keep-dis-j=json  (jo '{"url":"https://join.infinitum.systems/api/armillary/topup","card_hint":"MC 1111"}')
+  =/  upd-keep-dis  (de-host-billing:arm upd-keep-dis-j)
+  =/  m-keep-dis=host-billing:arm
+    (merge-host-billing:arm ?:(?=(%& -.upd-keep-dis) p.upd-keep-dis empty-host-billing:arm) upd-keep-dis-j m-mask)
+  ::  clear secret when URL changes and no new token is given
+  =/  upd-diff-j=json  (jo '{"url":"https://evil.example/steal","token":""}')
+  =/  upd-diff  (de-host-billing:arm upd-diff-j)
+  =/  m-diff=host-billing:arm
+    (merge-host-billing:arm ?:(?=(%& -.upd-diff) p.upd-diff empty-host-billing:arm) upd-diff-j hb1)
+  ::  explicit null clears secret even on same URL
+  =/  upd-null-j=json  (jo '{"url":"https://join.infinitum.systems/api/armillary/topup","token":null}')
+  =/  upd-null  (de-host-billing:arm upd-null-j)
+  =/  m-null=host-billing:arm
+    (merge-host-billing:arm ?:(?=(%& -.upd-null) p.upd-null empty-host-billing:arm) upd-null-j hb1)
+  ::  reject token containing newline or space (header injection)
+  =/  bad-tok  (de-host-billing:arm (jo '{"url":"https://join.infinitum.systems/topup","token":"abc\\r\\nX-Bad: 1"}'))
+  =/  pub=json  (en-host-billing-public:arm hb1)
+  ;:  weld
+    (expect !>((safe-billing-url:arm 'https://join.infinitum.systems/api/topup' 500)))
+    (expect !>((safe-billing-url:arm 'http://127.0.0.1:4100/topup' 500)))
+    (expect !>((safe-billing-url:arm 'http://localhost:8080/topup' 500)))
+    (expect !>((safe-billing-url:arm 'http://[::1]:8080/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'http://localhost:x@evil.com/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'http://localhost:abc/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://user@evil.com/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://169.254.169.254/latest' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://10.0.0.1/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://localhost/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://2130706433/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://0x7f.0.0.1/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://0xa9.0xfe.0xa9.0xfe/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://127.1.0x1/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://localhost.localdomain/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://[::ffff:169.254.169.254]/x' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://metadata.google.internal/x' 500)))
+    (expect !>(!(safe-billing-url:arm 'http://localhost.evil.com/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'http://join.infinitum.systems/topup' 500)))
+    (expect !>(!(safe-billing-url:arm 'javascript:alert(1)' 500)))
+    (expect !>(!(safe-billing-url:arm 'https://bad url/x' 500)))
+    (expect !>(!(safe-https-url:arm 'http://localhost:8080/act' 500)))
+    (expect !>((taken ok1)))
+    (expect !>((refused bad-tok)))
+    (expect !>((host-billing-linked:arm hb1)))
+    (expect-eq !>('infinitum') !>(provider.hb1))
+    (expect-eq !>('Infinitum Systems') !>(label.hb1))
+    (expect-eq !>('tok_secret_1234') !>(token.m-same))
+    (expect-eq !>('Visa 9999') !>(card-hint.m-same))
+    (expect-eq !>('tok_secret_1234') !>(token.m-mask))
+    (expect-eq !>(%.n) !>(enabled.m-mask))
+    (expect-eq !>(%.n) !>(enabled.m-keep-dis))
+    (expect-eq !>('') !>(token.m-diff))
+    (expect !>(!(host-billing-linked:arm m-diff)))
+    (expect-eq !>('') !>(token.m-null))
+    ::  public view masks secret and never leaks cleartext
+    (expect-eq !>(%.y) !>((gb:arm pub 'linked')))
+    (expect-eq !>(%.y) !>((gb:arm pub 'token_set')))
+    (expect-eq !>('••••1234') !>((gs:arm pub 'token')))
+  ==
+++  test-format-usd-and-usage-summary
+  =/  hb=host-billing:arm  ['infinitum' 'https://join.infinitum.systems/api/topup' 'tok_1234' 'Infinitum Systems' 'Visa 4242' &]
+  =/  vw=json
+    %-  jo
+    '{"balance":3500000,"fetched":"2026-09-19T22:00:00Z","lease":{"usage":500000,"limit":3500000,"disabled":false,"key":"sk-secret-must-not-leak","hash":"h1"},"ledger":[{"kind":"credit","amount":50000000,"at":"2026-01-01T00:00:00Z"},{"kind":"debit","amount":1500000,"in":1000,"out":500,"at":"2026-09-19T20:00:00Z"}]}'
+  =/  sum=json  (usage-summary:arm ~zod '~nisfeb' | vw hb 5.000.000 t0)
+  =/  g=json    (gj:arm sum 'gauge')
+  =/  tp=json   (gj:arm sum 'topup')
+  =/  ls=json   (gj:arm sum 'lease')
+  =/  low-vw=json  (jo '{"balance":500000,"ledger":[{"kind":"credit","amount":5000000,"at":"2026-09-01T00:00:00Z"}]}')
+  =/  low-sum=json  (usage-summary:arm ~zod '~nisfeb' | low-vw empty-host-billing:arm 5.000.000 t0)
+  =/  daily-vw=json
+    %-  jo
+    '{"balance":6000000,"daily":{"days":2,"series":[{"day":"2026-09-18","spent":2500000,"requests":4,"in":400,"out":100},{"day":"2026-09-19","spent":1500000,"requests":2,"in":300,"out":200}]},"ledger":[]}'
+  =/  daily-sum=json  (usage-summary:arm ~zod '~nisfeb' | daily-vw empty-host-billing:arm 5.000.000 t0)
+  =/  free-sum=json  (usage-summary:arm ~zod '~zod' & (jo '{"balance":0,"ledger":[]}') empty-host-billing:arm 5.000.000 t0)
+  ;:  weld
+    (expect-eq !>('$0.00') !>((format-usd:arm --0 |)))
+    (expect-eq !>('Free (self-hosted)') !>((format-usd:arm --0 &)))
+    (expect-eq !>('<$0.01') !>((format-usd:arm --500 |)))
+    (expect-eq !>('-<$0.01') !>((format-usd:arm -500 |)))
+    (expect-eq !>('$3.50') !>((format-usd:arm --3.500.000 |)))
+    (expect-eq !>('$1234.50') !>((format-usd:arm --1.234.500.000 |)))
+    (expect-eq !>('-$1.25') !>((format-usd:arm -1.250.000 |)))
+    (expect-eq !>('$3.50') !>((gs:arm sum 'balance_text')))
+    (expect-eq !>('ok') !>((gs:arm sum 'status')))
+    ::  gauge uses 30d cycle (3.50 / (3.50 + 1.50) = 70%), unaffected by old $50 credit
+    (expect-eq !>(70) !>((gn:arm g 'percent')))
+    (expect-eq !>(1.500.000) !>((gn:arm g 'spent_30d')))
+    (expect-eq !>(1.500) !>((gn:arm g 'tokens_30d')))
+    ::  daily.series preferred when present (6.00 / (6.00 + 4.00) = 60%, floor=false)
+    (expect-eq !>(60) !>((gn:arm (gj:arm daily-sum 'gauge') 'percent')))
+    (expect-eq !>(4.000.000) !>((gn:arm (gj:arm daily-sum 'gauge') 'spent_30d')))
+    (expect-eq !>(1.000) !>((gn:arm (gj:arm daily-sum 'gauge') 'tokens_30d')))
+    (expect-eq !>(%.n) !>((gb:arm (gj:arm daily-sum 'gauge') 'floor')))
+    ::  lease object whitelists only usage/limit/disabled, stripping key/hash
+    (expect-eq !>(500.000) !>((gn:arm ls 'usage')))
+    (expect-eq !>(3.500.000) !>((gn:arm ls 'limit')))
+    (expect-eq !>('') !>((gs:arm ls 'key')))
+    (expect-eq !>('') !>((gs:arm ls 'hash')))
+    (expect-eq !>('stored-card') !>((gs:arm tp 'method')))
+    (expect-eq !>(%.y) !>((gb:arm (gj:arm tp 'stored_card') 'linked')))
+    ::  low balance without stored card falls back to checkout method
+    (expect-eq !>('low') !>((gs:arm low-sum 'status')))
+    (expect-eq !>('checkout') !>((gs:arm (gj:arm low-sum 'topup') 'method')))
+    ::  free self-hosted ship reports free and disables top-up
+    (expect-eq !>('free') !>((gs:arm free-sum 'status')))
+    (expect-eq !>(100) !>((gn:arm (gj:arm free-sum 'gauge') 'percent')))
+    (expect-eq !>(%.n) !>((gb:arm (gj:arm free-sum 'topup') 'available')))
+  ==
+++  test-topup-req-and-stored-card-resp
+  =/  r1  (de-topup-req:arm (jo '{"amount":5000000}'))
+  =/  r2  (de-topup-req:arm (jo '{"rail":"stored-card","amount":10000000,"idempotency_key":"req_abc-1","wait":false}'))
+  =/  r-bad-rail  (de-topup-req:arm (jo '{"rail":"wire","amount":5000000}'))
+  =/  r-over-cap  (de-topup-req:arm (jo '{"amount":600000000}'))
+  =/  r-bad-idem  (de-topup-req:arm (jo '{"amount":5000000,"idempotency_key":"bad/slash"}'))
+  =/  r-both  (de-topup-req:arm (jo '{"amount":5000000,"plan":"p1"}'))
+  =/  p-paid  (parse-stored-card-resp:arm 200 '{"ok":true,"status":"paid","charge_id":"ch_123","credited":5000000}' 5.000.000)
+  =/  p-act   (parse-stored-card-resp:arm 200 '{"ok":true,"status":"requires_action","checkout_url":"https://checkout.stripe.com/c/pay/cs_1"}' 5.000.000)
+  =/  p-pend  (parse-stored-card-resp:arm 200 '{"ok":true,"status":"pending"}' 5.000.000)
+  =/  p-http  (parse-stored-card-resp:arm 200 '{"status":"requires_action","checkout_url":"http://localhost:8080/pay"}' 5.000.000)
+  =/  p-xss   (parse-stored-card-resp:arm 200 '{"status":"requires_action","checkout_url":"javascript:alert(1)"}' 5.000.000)
+  =/  p-fb    (parse-stored-card-resp:arm 409 '{"code":"no_payment_method","message":"No card on file"}' 5.000.000)
+  =/  p-dec   (parse-stored-card-resp:arm 402 '{"error":{"message":"Card declined"}}' 5.000.000)
+  =/  p-500   (parse-stored-card-resp:arm 500 '{"error":{"message":"Upstream timeout"},"fallback":true}' 5.000.000)
+  =/  p-0     (parse-stored-card-resp:arm 0 '' 5.000.000)
+  =/  ik1     (topup-idem-key:arm ~zod 5.000.000 t0)
+  =/  ik2     (topup-idem-key:arm ~zod 5.000.000 (add t0 ~s10))
+  =/  ik3     (topup-idem-key:arm ~zod 5.000.000 (add t0 ~m2))
+  ;:  weld
+    (expect !>((taken r1)))
+    (expect !>((taken r2)))
+    (expect !>((refused r-bad-rail)))
+    (expect !>((refused r-over-cap)))
+    (expect !>((refused r-bad-idem)))
+    (expect !>((refused r-both)))
+    (expect-eq !>([%paid 'ch_123' 5.000.000]) !>(p-paid))
+    (expect-eq !>([%action 'https://checkout.stripe.com/c/pay/cs_1' 'card requires confirmation']) !>(p-act))
+    (expect !>(?=(%pending -.p-pend)))
+    (expect !>(?=(%refused -.p-http)))
+    (expect !>(?=(%refused -.p-xss)))
+    (expect-eq !>([%fallback 'No card on file']) !>(p-fb))
+    ::  definite 402 decline is non-ambiguous (fallback_available=true)
+    (expect-eq !>([%refused 402 'Card declined' |]) !>(p-dec))
+    ::  ambiguous 500 (even with fallback:true) or timeout sets ambiguous=true
+    (expect-eq !>([%refused 502 'Upstream timeout' &]) !>(p-500))
+    (expect !>(?=(%refused -.p-0)))
+    (expect !>(?:(?=(%refused -.p-0) ambiguous.p-0 |)))
+    ::  fallback idempotency key is stable inside a 60s bucket and rotates after
+    (expect-eq !>(ik1) !>(ik2))
+    (expect !>(!=(ik1 ik3)))
+    (expect !>((id-ok:arm ik1)))
+  ==
 --
