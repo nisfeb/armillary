@@ -1047,7 +1047,9 @@ check('a top-up checkout opens on the card rail',
       code == 200 and '/stub/pay/' in purl, (code, co))
 code, d = stub_post(purl)
 check('paying it answers the record', code == 200, (code, str(d)[:120]))
-view = wait_view(PEER, PJAR, lambda v: v.get('balance', 0) > 0, tries=15)
+view = wait_view(PEER, PJAR,
+                 lambda v: v.get('balance', 0) > 0 and dictish(v.get('lease')).get('disabled') is False,
+                 tries=15)
 check('the top-up puts the balance back above zero',
       view.get('balance', 0) > 0, view.get('balance'))
 code, d = curl('POST', v1(HOST) + '/chat/completions',
