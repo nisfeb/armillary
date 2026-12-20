@@ -654,6 +654,17 @@ code, d = curl('PUT', API + '/providers/stub', {'name': 'Stub', 'kind': 'decisio
                                                 'base_url': STUB + '/v1', 'api_key': ''})
 check('changing the active lease_provider away from openrouter is 409',
       code == 409 and 'Lease provider' in err_of(d), (code, d))
+# mint a lease on stub, clear lease_provider, and verify kind switch is still 409 while the lease exists
+curl('POST', API + '/tick', {})
+settle(3)
+settings(lease_provider='', decision_provider='')
+settle()
+code, d = curl('PUT', API + '/providers/stub', {'name': 'Stub', 'kind': 'decisions',
+                                                'base_url': STUB + '/v1', 'api_key': ''})
+check('changing an openrouter provider kind is still 409 after clearing lease_provider while a live lease exists',
+      code == 409 and 'existing leases' in err_of(d), (code, d))
+curl('DELETE', API + '/accounts/' + SHIP + '/lease')
+settle(2)
 # explicit decision_provider=clef overrides even a colliding enabled chat catalog row
 collide = [{'id': 'clef-2', 'provider': 'box', 'upstream': 'stub/decider', 'in': IN, 'out': OUT,
             'cost_in': COST_IN, 'cost_out': COST_OUT, 'enabled': True}]
@@ -663,6 +674,13 @@ settle()
 code, d = curl('POST', DEC, ask('clef-2'), jar=None, bearer=SEC1)
 check('explicit decisions decision_provider overrides a colliding chat catalog row',
       code == 200 and dictish(dictish(dictish(d).get('answers')).get('urgent')).get('noul') == 0.92, (code, d))
+# but a fixed-model decisions provider does not hijack a different chat model on the decision tier
+curl('PUT', API + '/suggested', {'tiers': {'frontier': 'stub/alpha', 'decision': 'box/decider'}, 'features': {}})
+settle()
+code, d = curl('POST', DEC, ask('box/decider'), jar=None, bearer=SEC1)
+check('fixed-model decisions decision_provider does not hijack a different chat model tier',
+      code == 200 and dictish(dictish(d).get('answers')).get('urgent') == {'noul': 0.8}, (code, d))
+curl('PUT', API + '/suggested', {'tiers': {'frontier': 'stub/alpha', 'decision': 'clef-2'}, 'features': {}})
 curl('PUT', API + '/catalog', cat + deciders)
 settle()
 # explicit decision_provider=stub routes clef-2 to stub instead

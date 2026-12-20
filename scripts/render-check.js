@@ -282,6 +282,10 @@ is(pickIds('tier-decision')[0] === 'clef-2' && pickIds('tier-decision')[1] === '
   'decision tier picker lists decisions provider model before Jev and chat models');
 is(decCard.indexOf('id="tier-decision-provider"') > 0 && decCard.indexOf('value="clef" selected') > 0 && decCard.indexOf('value="open"') > 0,
   'decision provider selector lists decisions and openrouter providers with current choice selected');
+var blankDec = { id: 'gen', name: 'Generic', kind: 'decisions', base_url: 'https://gen.lan/v1', api_key: '', model: '' };
+var autoCard = r.suggestedCard([{ id: 'a/b', enabled: true }], true, [blankDec, orProv], '', 'open');
+is(autoCard.indexOf('auto (OpenRouter)') > 0,
+  'auto option shows the resolved provider when a blank-model decisions provider sits beside OpenRouter');
 var emptyDecCat = r.catalog([], '', [decProv], 'clef');
 is(emptyDecCat.indexOf('data-tier="decision"') > 0 && emptyDecCat.indexOf('tier-decision-provider') > 0,
   'catalog still renders tiers card when only a decisions provider exists with no chat catalog rows');

@@ -765,12 +765,15 @@
   ?:  &(?=(~ old) (gte ~(wyt by pm) max-providers:arm))
     (refuse 'set-provider' 'providers: over 200' '')
   ;<  s=settings:arm  bind:m  (settings-of 0)
-  ?:  ?&  ?=(^ old)
-          =('openrouter' (gs:arm u.old 'kind'))
-          !?=(%openrouter kind.p)
-          =(id.p lease-provider.s)
-      ==
-    (refuse 'set-provider' 'kind: clear Lease provider under Payments before changing this provider\'s kind' '')
+  =/  drop-or=?
+    &(?=(^ old) =('openrouter' (gs:arm u.old 'kind')) !?=(%openrouter kind.p))
+  ?:  &(drop-or =(id.p lease-provider.s))
+    (refuse 'set-provider' 'kind: clear Lease provider under Payments and drop its leases before changing this provider\'s kind' '')
+  ;<  leased=?  bind:m
+    ?.  drop-or  (pure:(fiber:fiber:nexus ,?) |)
+    (provider-has-leases 0 id.p lease-provider.s)
+  ?:  leased
+    (refuse 'set-provider' 'kind: drop existing leases on this provider before changing its kind' '')
   =/  incoming=json  (gj:arm jon 'provider')
   =/  api=@t   ?:(?=(%reins kind.p) '' (keep-secret incoming old 'api_key' api-key.p))
   =/  prov=@t
@@ -2598,6 +2601,24 @@
   ?~  p  (pure:m ~)
   ?:  =('' provisioning-key.u.p)  (pure:m ~)
   (pure:m `[(keys-base:aopen base-url.u.p) provisioning-key.u.p])
+::  +provider-has-leases: does any account hold a lease minted by .pid
+::
+++  provider-has-leases
+  |=  [up=@ud pid=@t lp=@t]
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  ;<  all=(list [=account:arm keys=@ud])  bind:m  (all-accounts up)
+  |-
+  ?~  all  (pure:m |)
+  ;<  lj=json  bind:m  (read-json (rf up (acct-dir ship.account.i.all) %'lease.json'))
+  =/  held=(unit lease:arm)  (de-lease:arm lj)
+  ?:  ?&  ?=(^ held)
+          ?|  =(pid provider.u.held)
+              &(=('' provider.u.held) |(=(pid lp) =('' lp)))
+          ==
+      ==
+    (pure:m &)
+  $(all t.all)
 ::  +lease-of: the row on an account, and the road its provider sits
 ::  on. The lease names the provider that minted it; a row written
 ::  before that field existed falls back to the settings.
@@ -4737,8 +4758,14 @@
   =/  was=(unit provider:arm)  (~(get by pm) `@t`id)
   ?~  was  (send-err eyre-id 409 'id: no such provider')
   ;<  s=settings:arm  bind:m  (settings-of 1)
-  ?:  &(?=(%openrouter kind.u.was) !?=(%openrouter kind.p.got) =(`@t`id lease-provider.s))
-    (send-err eyre-id 409 'kind: clear Lease provider under Payments before changing this provider\'s kind')
+  =/  drop-or=?  &(?=(%openrouter kind.u.was) !?=(%openrouter kind.p.got))
+  ?:  &(drop-or =(`@t`id lease-provider.s))
+    (send-err eyre-id 409 'kind: clear Lease provider under Payments and drop its leases before changing this provider\'s kind')
+  ;<  leased=?  bind:m
+    ?.  drop-or  (pure:(fiber:fiber:nexus ,?) |)
+    (provider-has-leases 1 `@t`id lease-provider.s)
+  ?:  leased
+    (send-err eyre-id 409 'kind: drop existing leases on this provider before changing its kind')
   ;<  ~  bind:m  (poke-provider with-id)
   (send-json eyre-id 200 (en-provider-masked:arm p.got))
 ++  poke-provider
@@ -6064,15 +6091,22 @@
   =/  free=?  &(own-free.s =(ship.act our))
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
   ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
+  =/  raw-row=(unit model-row:arm)  (find-model:arm cat model)
+  =/  raw-chat=(unit provider:arm)  ?~(raw-row ~ (~(get by pm) provider.u.raw-row))
+  ::  never leak a private reins decision tier id to remote customers
+  ?:  &(?=(^ raw-chat) ?=(%reins kind.u.raw-chat) !free !=(ship.act our))
+    (send-err eyre-id 404 'decisions: not offered')
   =/  exp-dec=(unit provider:arm)
     ?:  =('' decision-provider.s)  ~
     =/  ep=(unit provider:arm)  (~(get by pm) decision-provider.s)
-    ?:(&(?=(^ ep) ?=(%decisions kind.u.ep)) ep ~)
-  =/  row=(unit model-row:arm)  ?^(exp-dec ~ (find-model:arm cat model))
-  =/  chat=(unit provider:arm)  ?~(row ~ (~(get by pm) provider.u.row))
-  ::  never leak a private reins decision tier id to remote customers
-  ?:  &(?=(^ chat) ?=(%reins kind.u.chat) !free !=(ship.act our))
-    (send-err eyre-id 404 'decisions: not offered')
+    ?:  ?&  ?=(^ ep)
+            ?=(%decisions kind.u.ep)
+            |(=('' model.u.ep) =(model model.u.ep))
+        ==
+      ep
+    ~
+  =/  row=(unit model-row:arm)  ?^(exp-dec ~ raw-row)
+  =/  chat=(unit provider:arm)  ?^(exp-dec ~ raw-chat)
   ?.  =(model (gs:arm jon 'model'))
     (send-err eyre-id 404 (rap 3 'model: decisions are offered on ' model ' only' ~))
   =/  p=(unit provider:arm)

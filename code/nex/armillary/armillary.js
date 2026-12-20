@@ -265,7 +265,26 @@
   // decisions API need; .provs: configured providers so any decisions
   // provider's model is suggested and the owner can pick which provider
   // serves decisions.
-  function suggestedCard(rows, router, provs, decProv) {
+  // mirror pick-decision-provider (without explicit override) so the "auto"
+  // option shows which provider live decisions-API calls will hit
+  function autoDecisionProvider(provs, model, leaseProv) {
+    var all = (provs || []).slice().sort(function (a, b) { return String(a.id).localeCompare(String(b.id)); });
+    var decs = all.filter(function (p) { return p.kind === 'decisions'; });
+    if (model) {
+      var exact = decs.filter(function (p) { return p.model === model; })[0];
+      if (exact) return exact;
+    }
+    if (leaseProv) {
+      var lp = all.filter(function (p) { return p.id === leaseProv && p.kind === 'openrouter'; })[0];
+      if (lp) return lp;
+    }
+    var router = all.filter(function (p) { return p.kind === 'openrouter'; })[0];
+    if (router) return router;
+    var open = decs.filter(function (p) { return !p.model; })[0];
+    if (open) return open;
+    return decs[0] || null;
+  }
+  function suggestedCard(rows, router, provs, decProv, leaseProv) {
     provs = provs || [];
     var decProvs = provs.filter(function (p) { return p.kind === 'decisions' || p.kind === 'openrouter'; });
     var hasRouter = !!router || provs.some(function (p) { return p.kind === 'openrouter'; });
@@ -309,8 +328,10 @@
         t[0] !== 'decision' ? 'search, or type a model id' : decHolder);
       out += '<div class="field wide"><label for="tier-' + t[0] + '">' + esc(t[1]) + '</label>' + field + '</div>';
       if (t[0] === 'decision' && decProvs.length) {
+        var autoP = autoDecisionProvider(provs, cur, leaseProv);
+        var autoLabel = autoP ? 'auto (' + (autoP.name || autoP.id) + ')' : 'auto';
         out += '<div class="field"><label for="tier-decision-provider">Decision provider</label>' +
-          '<select id="tier-decision-provider" data-decision-provider="1"><option value=""' + (!curDp ? ' selected' : '') + '>auto</option>' +
+          '<select id="tier-decision-provider" data-decision-provider="1"><option value=""' + (!curDp ? ' selected' : '') + '>' + esc(autoLabel) + '</option>' +
           decProvs.map(function (p) {
             return '<option value="' + esc(p.id) + '"' + (p.id === curDp ? ' selected' : '') + '>' +
               esc((p.name || p.id) + ' (' + p.kind + ')') + '</option>';
@@ -356,15 +377,16 @@
       '<div class="field"><label>&nbsp;</label><button data-save-brave-cost="1">Save price</button></div></div>' +
       (rows ? thead(['Ship', 'Searches']) + rows + '</tbody></table>' : '<p class="muted">No searches yet.</p>') + '</div>';
   }
-  function catalog(rows, filter, provs, decProv) {
+  function catalog(rows, filter, provs, decProv, leaseProv) {
     var plist = provs !== undefined ? provs : myProvs;
     var dp = decProv !== undefined ? decProv : myDecProv;
+    var lp = leaseProv !== undefined ? leaseProv : myLeaseProv;
     var hasDec = (plist || []).some(function (p) { return p.kind === 'decisions' || p.kind === 'openrouter'; });
     // the filter is the model search's: fuzzy, best first
     var kept = rankModels(filter, rows);
     var out = '<h1>Catalog</h1>';
     if (!rows.length && !hasDec) return out + '<p class="muted">Nothing in the catalog. Import from a provider first.</p>';
-    out += suggestedCard(rows, myRouter, plist, dp);
+    out += suggestedCard(rows, myRouter, plist, dp, lp);
     out += braveCard(myBrave);
     if (!rows.length) return out + '<div class="card"><h2>Models</h2><p class="muted">Nothing in the catalog. Import from a chat provider to list chat models here.</p></div>';
     // the filter sits on its own table: above the two cards, what it found
@@ -1397,6 +1419,7 @@
   var myRouter = false;                              // an OpenRouter provider is set up, for the decision tier
   var myProvs = [];                                  // configured providers, for the decision tier picker
   var myDecProv = '';                                // settings.decision_provider
+  var myLeaseProv = '';                              // settings.lease_provider
   var myReins = { available: false, note: '', hosts: [], models: [], accounts: [] };
   var myReinsProvs = [];
   var myReinsCat = null;
@@ -1971,8 +1994,9 @@
               if (xs[1]) {
                 st0 = xs[1];
                 myDecProv = xs[1].decision_provider || '';
+                myLeaseProv = xs[1].lease_provider || '';
               }
-              draw(catalog(catRows, catFilter, myProvs, myDecProv));
+              draw(catalog(catRows, catFilter, myProvs, myDecProv, myLeaseProv));
             });
           });
         });
@@ -2067,7 +2091,7 @@
     var el = ev.target;
     // the switches and prices typed so far go into catRows before the
     // table is drawn again from it
-    if (el.id === 'cat-filter') { readCatalog(); catFilter = el.value; view.innerHTML = catalog(catRows, catFilter, myProvs, myDecProv); var f = document.getElementById('cat-filter'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
+    if (el.id === 'cat-filter') { readCatalog(); catFilter = el.value; view.innerHTML = catalog(catRows, catFilter, myProvs, myDecProv, myLeaseProv); var f = document.getElementById('cat-filter'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
     else if (el.id === 'buy-filter') { buyFilter = el.value; view.innerHTML = buyCatalog(buyRows, buyFilter); var bf = document.getElementById('buy-filter'); if (bf) { bf.focus(); bf.setSelectionRange(bf.value.length, bf.value.length); } }
     else if (el.id === 'acct-search') { acctSearch = el.value; }
     if (el.dataset.tier) sgDraft.tiers[el.dataset.tier] = el.value;
