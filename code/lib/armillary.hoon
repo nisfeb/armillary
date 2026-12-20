@@ -389,13 +389,20 @@
 +$  provider
   $:  id=@t
       name=@t
-      kind=?(%openai-compatible %openrouter %reins)
+      kind=?(%openai-compatible %openrouter %decisions %reins)
       base-url=@t
       api-key=@t
       provisioning-key=@t
       host=@t
       account=@t
+      model=@t
   ==
+::  +is-decisions-provider: can this provider answer the decisions API
+::
+++  is-decisions-provider
+  |=  p=provider
+  ^-  ?
+  |(?=(%openrouter kind.p) ?=(%decisions kind.p))
 ::  +de-provider: one provider row from the page, or the field that
 ::  failed. A blank api_key or provisioning_key means keep whatever is
 ::  stored; the writer resolves that, since the lib holds no state.
@@ -407,11 +414,16 @@
   =/  id=@t  (gs jon 'id')
   ?:  |(=('' id) (gth (met 3 id) max-id))  [%| 'id: 1 to 64 bytes']
   =/  kind=@t  (gs jon 'kind')
-  ?.  |(=('openai-compatible' kind) =('openrouter' kind) =('reins' kind))
-    [%| 'kind: openai-compatible, openrouter or reins']
-  =/  akind=?(%openai-compatible %openrouter %reins)
+  ?.  ?|  =('openai-compatible' kind)
+          =('openrouter' kind)
+          =('decisions' kind)
+          =('reins' kind)
+      ==
+    [%| 'kind: openai-compatible, openrouter, decisions or reins']
+  =/  akind=?(%openai-compatible %openrouter %decisions %reins)
     ?:  =('openrouter' kind)  %openrouter
-    ?:  =('reins' kind)  %reins
+    ?:  =('decisions' kind)   %decisions
+    ?:  =('reins' kind)       %reins
     %openai-compatible
   =/  base=@t  ?:(?=(%reins akind) '' (gs jon 'base_url'))
   ?:  &(!?=(%reins akind) |(=('' base) (gth (met 3 base) max-url)))
@@ -424,9 +436,12 @@
   =/  acct=@t  ?.(?=(%reins akind) '' (trim-cord (gs jon 'account')))
   ?:  &(?=(%reins akind) (gth (met 3 acct) max-id))
     [%| 'account: at most 64 bytes']
+  =/  dmod=@t  ?.(?=(%decisions akind) '' (trim-cord (gs jon 'model')))
+  ?:  &(?=(%decisions akind) (gth (met 3 dmod) max-name))
+    [%| 'model: at most 200 bytes']
   =/  akey=@t  ?:(?=(%reins akind) '' (gs jon 'api_key'))
-  =/  pkey=@t  ?:(?=(%reins akind) '' (gs jon 'provisioning_key'))
-  [%& [id name akind base akey pkey host acct]]
+  =/  pkey=@t  ?:(|(?=(%reins akind) ?=(%decisions akind)) '' (gs jon 'provisioning_key'))
+  [%& [id name akind base akey pkey host acct dmod]]
 ::  +en-provider-full: the stored shape, the secrets inside. This never
 ::  leaves the ship.
 ::
@@ -443,6 +458,8 @@
     ==
   =?  rows  ?=(%reins kind.p)
     (weld rows `(list [@t json])`~[['host' s+host.p] ['account' s+account.p]])
+  =?  rows  ?=(%decisions kind.p)
+    (weld rows `(list [@t json])`~[['model' s+model.p]])
   (pairs:enjs:format rows)
 ::  +en-provider-masked: the same row as a read route answers it: every
 ::  field, both secrets masked
@@ -460,6 +477,8 @@
     ==
   =?  rows  ?=(%reins kind.p)
     (weld rows `(list [@t json])`~[['host' s+host.p] ['account' s+account.p]])
+  =?  rows  ?=(%decisions kind.p)
+    (weld rows `(list [@t json])`~[['model' s+model.p]])
   (pairs:enjs:format rows)
 ::  +de-provider-stored: a stored provider row back to its shape
 ::
@@ -880,7 +899,8 @@
 ::
 ++  is-stream  |=(jon=json ^-(? (gb jon 'stream')))
 ::  +decisions-url: the decisions route beside a chat base: a trailing
-::  /v1 becomes /alpha/decisions. OpenRouter's base gives its own route
+::  /v1 becomes /alpha/decisions. A full /alpha/decisions or /systemone
+::  endpoint is kept as given. OpenRouter's base gives its own route
 ::  and the proxy's base gives the proxy's, so one rule serves both.
 ::
 ++  decisions-url
@@ -888,8 +908,73 @@
   ^-  @t
   =/  b=@t  (no-slash base)
   =/  n=@ud  (met 3 b)
+  ?:  &((gte n 16) =('/alpha/decisions' (cut 3 [(sub n 16) 16] b)))  b
+  ?:  &((gte n 10) =('/systemone' (cut 3 [(sub n 10) 10] b)))  b
   =?  b  &((gte n 3) =('/v1' (cut 3 [(sub n 3) 3] b)))  (end [3 (sub n 3)] b)
   (cat 3 b '/alpha/decisions')
+::  +pick-decision-provider: which provider serves a decisions-API model
+::  that is not a chat row in the catalog. Priority: an explicit
+::  decision_provider setting, a decisions provider naming this model,
+::  the OpenRouter lease provider, any OpenRouter provider, a decisions
+::  provider with no fixed model, any decisions provider. Ties go in
+::  sorted id order so map order never picks at random.
+::
+++  pick-decision-provider
+  |=  [pm=(map @t provider) dp=@t lp=@t model=@t]
+  ^-  (unit provider)
+  =/  explicit=(unit provider)  ?:(=('' dp) ~ (~(get by pm) dp))
+  ?:  &(?=(^ explicit) (is-decisions-provider u.explicit))  explicit
+  =/  all=(list provider)
+    (turn (sort ~(tap by pm) |=([a=[k=@t *] b=[k=@t *]] (aor k.a k.b))) tail)
+  =/  decs=(list provider)  (skim all |=(p=provider ?=(%decisions kind.p)))
+  =/  exact=(list provider)
+    ?:  =('' model)  ~
+    (skim decs |=(p=provider =(model model.p)))
+  ?^  exact  `i.exact
+  =/  lease=(unit provider)  ?:(=('' lp) ~ (~(get by pm) lp))
+  ?:  &(?=(^ lease) ?=(%openrouter kind.u.lease))  lease
+  =/  routers=(list provider)  (skim all |=(p=provider ?=(%openrouter kind.p)))
+  ?^  routers  `i.routers
+  =/  open=(list provider)  (skim decs |=(p=provider =('' model.p)))
+  ?^  open  `i.open
+  ?~(decs ~ `i.decs)
+::  +decision-test-body: one tiny noul question to test a decisions
+::  endpoint
+::
+++  decision-test-body
+  |=  model=@t
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['model' s+model]
+      ['state' (pairs:enjs:format ~[['message' s+'Connection test.']])]
+      :-  'questions'
+      %-  pairs:enjs:format
+      :~  :-  'ok'
+          %-  pairs:enjs:format
+          :~  ['type' s+'noul']
+              ['instructions' s+'Is this a connection test?']
+              :-  'criteria'
+              %-  pairs:enjs:format
+              :~  ['true' s+'The state says it is a connection test']
+                  ['false' s+'Otherwise']
+              ==
+          ==
+      ==
+  ==
+::  +decision-test-text: a one-line summary of a decisions test answer,
+::  or ~ when the body carries no answers object
+::
+++  decision-test-text
+  |=  ans=json
+  ^-  (unit @t)
+  =/  answers=json  (gj ans 'answers')
+  ?.  &(?=([%o *] answers) !=(~ p.answers))  ~
+  =/  ok=json  (gj answers 'ok')
+  =/  n=json  (gj ok 'noul')
+  ?:  ?=([%n *] n)  `(cat 3 'decisions ok: ' p.n)
+  =/  y=json  (gj ok 'yes')
+  ?:  ?=([%n *] y)  `(cat 3 'decisions ok: ' p.y)
+  `'decisions ok'
 ::  +audio-form: OpenRouter's JSON transcription body as the multipart
 ::  form OpenAI's API and the servers that copy it read: the model, a
 ::  language or prompt when given, a JSON answer, and the audio decoded
@@ -1401,6 +1486,7 @@
       btcpay-key=@t
       btcpay-webhook-secret=@t
       lease-provider=@t
+      decision-provider=@t
       stripe-minutes=@ud
       btcpay-minutes=@ud
       own-free=?
@@ -1438,6 +1524,7 @@
       ['btcpay_key' s+'']
       ['btcpay_webhook_secret' s+'']
       ['lease_provider' s+'']
+      ['decision_provider' s+'']
       ['stripe_minutes' (en-num 1.440)]
       ['btcpay_minutes' (en-num 60)]
       ['own_free' b+|]
@@ -1461,6 +1548,8 @@
   ?:  (gth (met 3 bur) max-url)  [%| 'btcpay_url: at most 500 bytes']
   =/  bst=@t  (gs jon 'btcpay_store')
   ?:  (gth (met 3 bst) max-id)  [%| 'btcpay_store: at most 64 bytes']
+  =/  dp=@t  (gs jon 'decision_provider')
+  ?:  (gth (met 3 dp) max-id)  [%| 'decision_provider: at most 64 bytes']
   =/  amode=?(%stub %live)  ?:(=('live' mode) %live %stub)
   :-  %&
   :*  pct
@@ -1476,6 +1565,7 @@
       (gs jon 'btcpay_key')
       (gs jon 'btcpay_webhook_secret')
       (gs jon 'lease_provider')
+      dp
       ?.((has-key jon 'stripe_minutes') 1.440 (gn jon 'stripe_minutes'))
       ?.((has-key jon 'btcpay_minutes') 60 (gn jon 'btcpay_minutes'))
       (gb jon 'own_free')
@@ -1498,6 +1588,7 @@
       ['btcpay_key' s+btcpay-key.s]
       ['btcpay_webhook_secret' s+btcpay-webhook-secret.s]
       ['lease_provider' s+lease-provider.s]
+      ['decision_provider' s+decision-provider.s]
       ['stripe_minutes' (en-num stripe-minutes.s)]
       ['btcpay_minutes' (en-num btcpay-minutes.s)]
       ['own_free' b+own-free.s]

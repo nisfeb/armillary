@@ -266,4 +266,30 @@ is(cssSrc.indexOf('#f5f4f0') > 0 && cssSrc.indexOf('#5b46c4') > 0 && cssSrc.inde
 is(retSrc.indexOf('href="/apps/armillary"') < 0 && retSrc.indexOf('prefers-color-scheme') < 0,
   'return.html omits vendor-origin owner link and defaults to light like Grubbery');
 
+// decisions-only provider UI: provider table, form, lease filter, tier picker, and catalog
+var decProv = { id: 'clef', name: 'Clef-2', kind: 'decisions', base_url: 'https://litellm.lan/decision/v1', api_key: '', model: 'clef-2' };
+var orProv = { id: 'open', name: 'OpenRouter', kind: 'openrouter', base_url: 'https://openrouter.ai/api/v1', api_key: '••••1234' };
+var pvDec = r.providers([decProv, orProv], {}, 'clef');
+is(pvDec.indexOf('data-test="clef"') > 0 && pvDec.indexOf('data-import="clef"') < 0 && pvDec.indexOf('data-import="open"') > 0,
+  'decisions provider row shows Test and omits Import');
+is(pvDec.indexOf('clef-2') > 0 && pvDec.indexOf('id="p-dmodel"') > 0 && pvDec.indexOf('id="p-dmodel-wrap">') > 0,
+  'editing a decisions provider shows its model input');
+var lsHtml = r.leaseSetting({ lease_provider: '' }, [decProv, orProv]);
+is(lsHtml.indexOf('value="open"') > 0 && lsHtml.indexOf('value="clef"') < 0,
+  'leaseSetting excludes decisions providers');
+var decCard = r.suggestedCard([{ id: 'a/b', enabled: true }], true, [decProv, orProv], 'clef');
+is(pickIds('tier-decision')[0] === 'clef-2' && pickIds('tier-decision')[1] === 'typesafe/jev-1.13' && pickIds('tier-decision')[2] === 'a/b',
+  'decision tier picker lists decisions provider model before Jev and chat models');
+is(decCard.indexOf('id="tier-decision-provider"') > 0 && decCard.indexOf('value="clef" selected') > 0 && decCard.indexOf('value="open"') > 0,
+  'decision provider selector lists decisions and openrouter providers with current choice selected');
+var blankDec = { id: 'gen', name: 'Generic', kind: 'decisions', base_url: 'https://gen.lan/v1', api_key: '', model: '' };
+var autoCard = r.suggestedCard([{ id: 'a/b', enabled: true }], true, [blankDec, orProv], '', 'open');
+is(autoCard.indexOf('auto (OpenRouter)') > 0,
+  'auto option shows the resolved provider when a blank-model decisions provider sits beside OpenRouter');
+var emptyDecCat = r.catalog([], '', [decProv], 'clef');
+is(emptyDecCat.indexOf('data-tier="decision"') > 0 && emptyDecCat.indexOf('tier-decision-provider') > 0,
+  'catalog still renders tiers card when only a decisions provider exists with no chat catalog rows');
+is(jsSrc.indexOf("api('/settings').then(function (st)") > 0 && jsSrc.indexOf('Tiers saved, but decision provider failed:') > 0,
+  'saveSuggested fetches fresh settings before PUT and surfaces partial failure clearly');
+
 console.log('render-check ok');
