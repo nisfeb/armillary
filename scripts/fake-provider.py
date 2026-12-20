@@ -222,6 +222,22 @@ class Handler(BaseHTTPRequestHandler):
                             "answers": {k: {"yes": 0.7} for k in (body.get("questions") or {})},
                             "usage": usage})
             return
+        if path in ("/dec/alpha/decisions", "/dec/v1/systemone"):
+            # a decisions-only server (no /dec/v1/models): answers a noul
+            # question in System One's shape; accepts no auth or stub key
+            body = self.read_body()
+            STATE["count"] += 1
+            rec = dict(body)
+            rec["_path"] = path
+            STATE["last"] = rec
+            if self.bearer() and not self.bearer_ok():
+                self.send(401, {"error": {"message": "bad key"}})
+                return
+            self.send(200, {"id": "dec-only-%d" % STATE["count"],
+                            "answers": {k: {"type": "noul", "noul": 0.92}
+                                        for k in (body.get("questions") or {})},
+                            "usage": {"input_tokens": 8, "cost": 0.0001}})
+            return
         ctype = self.headers.get("content-type") or ""
         if path == "/v1/audio/transcriptions" and ctype.startswith("multipart/form-data"):
             # OpenAI's own transcription shape, which a server that is

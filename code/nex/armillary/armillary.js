@@ -79,20 +79,22 @@
       rows.forEach(function (p) {
         var t = tests[p.id];
         var isReins = p.kind === 'reins';
+        var isDec = p.kind === 'decisions';
         var urlCell = isReins
           ? (p.host ? '<code>' + esc(p.host) + '</code>' : '<span class="muted">auto (%reins)</span>')
           : esc(p.base_url);
         var keyCell = isReins
           ? (p.account ? '<code>' + esc(p.account) + '</code>' : '<span class="muted">local (%reins)</span>')
           : '<code>' + esc(p.api_key || 'not set') + '</code>';
+        var kindCell = esc(p.kind) + (isDec && p.model ? ' <span class="muted">· <code>' + esc(p.model) + '</code></span>' : '');
         out += '<tr>' +
           cell('Id', '<code>' + esc(p.id) + '</code>') +
           cell('Name', esc(p.name)) +
-          cell('Kind', esc(p.kind)) +
+          cell('Kind', kindCell) +
           cell('URL', urlCell) +
           cell('Key', keyCell) +
           cell('', '<button data-test="' + esc(p.id) + '">Test</button>' +
-            '<button data-import="' + esc(p.id) + '">Import</button>' +
+            (isDec ? '' : '<button data-import="' + esc(p.id) + '">Import</button>') +
             '<button data-edit="' + esc(p.id) + '">Edit</button>' +
             '<button class="danger" data-drop="' + esc(p.id) + '">Delete</button>' +
             (t ? '<div class="result' + (t.bad ? ' bad' : '') + '">' + esc(t.text) + '</div>' : '')) +
@@ -108,10 +110,12 @@
   // is fixed and the two secrets read as their masks: blank keeps them.
   function form(p, reins) {
     reins = reins || myReins;
-    var open = p || { id: '', name: '', kind: 'openai-compatible', base_url: '', host: '', account: '' };
+    var open = p || { id: '', name: '', kind: 'openai-compatible', base_url: '', host: '', account: '', model: '' };
     var or = open.kind === 'openrouter';
+    var dc = open.kind === 'decisions';
     var re = open.kind === 'reins';
     var hold = p ? ' placeholder="leave blank to keep"' : '';
+    var urlHold = dc ? ' placeholder="https://host/alpha/decisions or .../v1"' : '';
     var hostOpts = ((reins && reins.hosts) || []).map(function (h) {
       return '<option value="' + esc(h.ship) + '">';
     }).join('');
@@ -124,12 +128,14 @@
       '<div class="field"><label for="p-id">Id</label><input id="p-id" name="id" value="' + esc(open.id) + '"' + (p ? ' readonly' : '') + '></div>' +
       '<div class="field"><label for="p-name">Name</label><input id="p-name" name="name" value="' + esc(open.name) + '"></div>' +
       '<div class="field"><label>Kind</label>' +
-      '<label><input type="radio" name="kind" value="openai-compatible"' + (!or && !re ? ' checked' : '') + '> openai-compatible</label> ' +
+      '<label><input type="radio" name="kind" value="openai-compatible"' + (!or && !dc && !re ? ' checked' : '') + '> openai-compatible</label> ' +
       '<label><input type="radio" name="kind" value="openrouter"' + (or ? ' checked' : '') + '> openrouter</label> ' +
+      '<label><input type="radio" name="kind" value="decisions"' + (dc ? ' checked' : '') + '> decisions</label> ' +
       '<label><input type="radio" name="kind" value="reins"' + (re ? ' checked' : '') + '> reins</label></div>' +
-      '<div class="field wide" id="p-url-wrap"' + (re ? ' hidden' : '') + '><label for="p-url">Base URL</label><input id="p-url" name="base_url" value="' + esc(open.base_url) + '"></div>' +
+      '<div class="field wide" id="p-url-wrap"' + (re ? ' hidden' : '') + '><label for="p-url">Base URL</label><input id="p-url" name="base_url" value="' + esc(open.base_url) + '"' + urlHold + '></div>' +
       '<div class="field" id="p-key-wrap"' + (re ? ' hidden' : '') + '><label for="p-key">API key</label><input id="p-key" name="api_key" type="password"' + hold + '></div>' +
       '<div class="field" id="p-prov"' + (or ? '' : ' hidden') + '><label for="p-pkey">Provisioning key</label><input id="p-pkey" name="provisioning_key" type="password"' + hold + '></div>' +
+      '<div class="field" id="p-dmodel-wrap"' + (dc ? '' : ' hidden') + '><label for="p-dmodel">Model (optional)</label><input id="p-dmodel" name="model" value="' + esc(open.model || '') + '" placeholder="model id, e.g. clef-2"></div>' +
       '<div class="field" id="p-rhost-wrap"' + (re ? '' : ' hidden') + '><label for="p-rhost">Reins host (optional)</label>' +
       '<input id="p-rhost" name="host" value="' + esc(open.host || '') + '" placeholder="auto (best online host)" list="reins-hosts-list">' +
       '<datalist id="reins-hosts-list">' + hostOpts + '</datalist></div>' +
@@ -149,7 +155,7 @@
   // feature maps onto it
   var TIERS = [
     ['frontier', 'Frontier'],
-    ['decision', 'Decision (Jev, or any chat model)'],
+    ['decision', 'Decision (Jev, a decisions provider, or any chat model)'],
     ['zdr', 'ZDR (keeps no data)'],
     ['private', 'Private'],
     ['transcription', 'Transcription (speech to text)'],
@@ -251,14 +257,26 @@
   }
   // what the owner typed and has not saved, so a redraw (the catalog
   // filter, the minute's refresh) does not lose it
-  var sgDraft = { tiers: {}, features: {} };
+  var sgDraft = { tiers: {}, features: {}, decision_provider: undefined };
   // +suggestedCard: the tiers this vendor fills and the tier each feature
   // of its customers' apps uses. An app following it switches when the
   // revision moves.
   // .router: this ship has an OpenRouter provider, which Jev and the
-  // decisions API need; without one the decision tier offers the chat
-  // models alone, which the ship asks for JSON answers
-  function suggestedCard(rows, router) {
+  // decisions API need; .provs: configured providers so any decisions
+  // provider's model is suggested and the owner can pick which provider
+  // serves decisions.
+  function suggestedCard(rows, router, provs, decProv) {
+    provs = provs || [];
+    var decProvs = provs.filter(function (p) { return p.kind === 'decisions' || p.kind === 'openrouter'; });
+    var hasRouter = !!router || provs.some(function (p) { return p.kind === 'openrouter'; });
+    var decModels = [];
+    var seenDec = Object.create(null);
+    provs.forEach(function (p) {
+      if (p.kind === 'decisions' && p.model && !seenDec[p.model]) {
+        seenDec[p.model] = true;
+        decModels.push({ id: p.model, provider: p.id, note: 'decisions (' + (p.name || p.id) + ')' });
+      }
+    });
     var zdrNote = function (r) { return (r.tags || []).indexOf('zdr') >= 0 ? 'ZDR' : ''; };
     var stt = function (r) { return (r.tags || []).indexOf('transcription') >= 0; };
     var sold = rows.filter(function (r) { return r.enabled; }).map(function (r) { return { id: r.id, name: r.name, provider: r.provider, note: zdrNote(r), stt: stt(r) }; });
@@ -268,6 +286,7 @@
     var unsold = rows.filter(function (r) { return !r.enabled; }).map(function (r) { return { id: r.id, name: r.name, provider: r.provider, note: (zdrNote(r) ? 'ZDR, ' : '') + 'not for sale: switch it on in the catalog below', stt: stt(r) }; });
     var tiers = Object.assign({}, mySuggested.tiers || {}, sgDraft.tiers);
     var feats = Object.assign({}, mySuggested.features || {}, sgDraft.features);
+    var curDp = sgDraft.decision_provider !== undefined ? sgDraft.decision_provider : (decProv || '');
     var out = '<div class="card"><h2>Your customers\' AI</h2>' +
       '<p class="muted">Every paying customer\'s apps use these unless the customer picks a model of their own for a feature. A change reaches each customer ship within five minutes. Revision ' +
       esc(mySuggested.rev || 0) + '.</p>' +
@@ -276,17 +295,27 @@
     TIERS.forEach(function (t) {
       var cur = tiers[t[0]] || '';
       // the decision tier names a model for the decisions route, which no
-      // chat catalog sells: Jev first, then what is sold
+      // chat catalog sells: decisions providers' models, Jev, then what is sold
       // the transcription tier offers the speech to text models and no
       // other tier offers them
       var speech = t[0] === 'transcription';
       var fits = function (m) { return !!m.stt === speech; };
-      var chats = sold.filter(function (m) { return m.id !== 'typesafe/jev-1.13' && !m.stt; });
-      var models = t[0] !== 'decision' ? sold.concat(unsold).filter(fits)
-        : router ? [{ id: 'typesafe/jev-1.13', note: 'decisions' }].concat(chats) : chats;
+      var chats = sold.filter(function (m) { return m.id !== 'typesafe/jev-1.13' && !seenDec[m.id] && !m.stt; });
+      var decList = decModels.slice();
+      if (hasRouter && !seenDec['typesafe/jev-1.13']) decList.push({ id: 'typesafe/jev-1.13', note: 'decisions' });
+      var models = t[0] !== 'decision' ? sold.concat(unsold).filter(fits) : decList.concat(chats);
+      var decHolder = decModels.length ? decModels[0].id : hasRouter ? 'typesafe/jev-1.13' : decProvs.length ? 'search, or type a decision model id' : 'a chat model the catalog sells';
       var field = modelBox('tier-' + t[0], 'data-tier="' + t[0] + '"', cur, models,
-        t[0] !== 'decision' ? 'search, or type a model id' : router ? 'typesafe/jev-1.13' : 'a chat model the catalog sells');
+        t[0] !== 'decision' ? 'search, or type a model id' : decHolder);
       out += '<div class="field wide"><label for="tier-' + t[0] + '">' + esc(t[1]) + '</label>' + field + '</div>';
+      if (t[0] === 'decision' && decProvs.length) {
+        out += '<div class="field"><label for="tier-decision-provider">Decision provider</label>' +
+          '<select id="tier-decision-provider" data-decision-provider="1"><option value=""' + (!curDp ? ' selected' : '') + '>auto</option>' +
+          decProvs.map(function (p) {
+            return '<option value="' + esc(p.id) + '"' + (p.id === curDp ? ' selected' : '') + '>' +
+              esc((p.name || p.id) + ' (' + p.kind + ')') + '</option>';
+          }).join('') + '</select></div>';
+      }
     });
     out += '</div><h3>Features</h3><div class="inline">';
     var feList = FEATURES.slice();
@@ -327,13 +356,17 @@
       '<div class="field"><label>&nbsp;</label><button data-save-brave-cost="1">Save price</button></div></div>' +
       (rows ? thead(['Ship', 'Searches']) + rows + '</tbody></table>' : '<p class="muted">No searches yet.</p>') + '</div>';
   }
-  function catalog(rows, filter) {
+  function catalog(rows, filter, provs, decProv) {
+    var plist = provs !== undefined ? provs : myProvs;
+    var dp = decProv !== undefined ? decProv : myDecProv;
+    var hasDec = (plist || []).some(function (p) { return p.kind === 'decisions' || p.kind === 'openrouter'; });
     // the filter is the model search's: fuzzy, best first
     var kept = rankModels(filter, rows);
     var out = '<h1>Catalog</h1>';
-    if (!rows.length) return out + '<p class="muted">Nothing in the catalog. Import from a provider first.</p>';
-    out += suggestedCard(rows, myRouter);
+    if (!rows.length && !hasDec) return out + '<p class="muted">Nothing in the catalog. Import from a provider first.</p>';
+    out += suggestedCard(rows, myRouter, plist, dp);
     out += braveCard(myBrave);
+    if (!rows.length) return out + '<div class="card"><h2>Models</h2><p class="muted">Nothing in the catalog. Import from a chat provider to list chat models here.</p></div>';
     // the filter sits on its own table: above the two cards, what it found
     // was two screens down, and typing seemed to do nothing
     out += '<div class="card"><h2>Models</h2><div class="inline">' +
@@ -1362,6 +1395,8 @@
   var mySuggested = { rev: 0, tiers: {}, features: {}, models: {} };   // the AI this vendor drives
   var myBrave = { key_set: false, searches: {} };   // the vendor's Brave settings, without the key
   var myRouter = false;                              // an OpenRouter provider is set up, for the decision tier
+  var myProvs = [];                                  // configured providers, for the decision tier picker
+  var myDecProv = '';                                // settings.decision_provider
   var myReins = { available: false, note: '', hosts: [], models: [], accounts: [] };
   var myReinsProvs = [];
   var myReinsCat = null;
@@ -1728,6 +1763,7 @@
       btcpay_key: '',
       btcpay_webhook_secret: '',
       lease_provider: was.lease_provider || '',
+      decision_provider: was.decision_provider || '',
       stripe_minutes: was.stripe_minutes === undefined ? 1440 : was.stripe_minutes,
       btcpay_minutes: was.btcpay_minutes === undefined ? 60 : was.btcpay_minutes,
       own_free: !!was.own_free,
@@ -1923,10 +1959,20 @@
           return api('/brave', sig).catch(function () { return myBrave; }).then(function (bv) {
             if (!isCurrent()) return;
             myBrave = bv || myBrave;
-            return api('/providers', sig).catch(function () { return null; }).then(function (pv) {
+            return Promise.all([
+              api('/providers', sig).catch(function () { return null; }),
+              api('/settings', sig).catch(function () { return null; }),
+            ]).then(function (xs) {
               if (!isCurrent()) return;
-              if (pv) myRouter = pv.some(function (p) { return p.kind === 'openrouter'; });
-              draw(catalog(catRows, catFilter));
+              if (xs[0]) {
+                myProvs = xs[0];
+                myRouter = xs[0].some(function (p) { return p.kind === 'openrouter'; });
+              }
+              if (xs[1]) {
+                st0 = xs[1];
+                myDecProv = xs[1].decision_provider || '';
+              }
+              draw(catalog(catRows, catFilter, myProvs, myDecProv));
             });
           });
         });
@@ -1986,6 +2032,10 @@
       body.account = val('p-racct');
       body.api_key = '';
       body.provisioning_key = '';
+    } else if (kind === 'decisions') {
+      body.api_key = val('p-key');
+      body.provisioning_key = '';
+      body.model = val('p-dmodel');
     } else {
       // a blank secret means keep, which is exactly what an untouched
       // field sends; on a fresh row it means there is none yet
@@ -2017,7 +2067,7 @@
     var el = ev.target;
     // the switches and prices typed so far go into catRows before the
     // table is drawn again from it
-    if (el.id === 'cat-filter') { readCatalog(); catFilter = el.value; view.innerHTML = catalog(catRows, catFilter); var f = document.getElementById('cat-filter'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
+    if (el.id === 'cat-filter') { readCatalog(); catFilter = el.value; view.innerHTML = catalog(catRows, catFilter, myProvs, myDecProv); var f = document.getElementById('cat-filter'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
     else if (el.id === 'buy-filter') { buyFilter = el.value; view.innerHTML = buyCatalog(buyRows, buyFilter); var bf = document.getElementById('buy-filter'); if (bf) { bf.focus(); bf.setSelectionRange(bf.value.length, bf.value.length); } }
     else if (el.id === 'acct-search') { acctSearch = el.value; }
     if (el.dataset.tier) sgDraft.tiers[el.dataset.tier] = el.value;
@@ -2065,16 +2115,21 @@
   });
   view.addEventListener('change', function (ev) {
     if (ev.target.dataset && ev.target.dataset.feature) sgDraft.features[ev.target.dataset.feature] = ev.target.value;
+    if (ev.target.dataset && ev.target.dataset.decisionProvider) sgDraft.decision_provider = ev.target.value;
     if (ev.target.name === 'kind') {
       var val = ev.target.value;
       var box = document.getElementById('p-prov');
       var urlWrap = document.getElementById('p-url-wrap');
+      var urlEl = document.getElementById('p-url');
       var keyWrap = document.getElementById('p-key-wrap');
+      var dmWrap = document.getElementById('p-dmodel-wrap');
       var rhWrap = document.getElementById('p-rhost-wrap');
       var raWrap = document.getElementById('p-racct-wrap');
       if (box) box.hidden = val !== 'openrouter';
       if (urlWrap) urlWrap.hidden = val === 'reins';
+      if (urlEl) urlEl.placeholder = val === 'decisions' ? 'https://host/alpha/decisions or .../v1' : '';
       if (keyWrap) keyWrap.hidden = val === 'reins';
+      if (dmWrap) dmWrap.hidden = val !== 'decisions';
       if (rhWrap) rhWrap.hidden = val !== 'reins';
       if (raWrap) raWrap.hidden = val !== 'reins';
       if (val === 'reins' && !editing) {
@@ -2101,8 +2156,8 @@
     } else if (d['import']) {
       say('importing from ' + d['import']);
       post('/providers/' + seg(d['import']) + '/import').then(function (r) {
-        tests[d['import']] = { text: 'added ' + r.added + ', all switched off: switch on what you sell under Catalog' +
-          (r.zdr ? '; ' + r.zdr + ' keep no data (ZDR)' : '') + (r.transcription ? '; ' + r.transcription + ' speech to text' : ''), bad: false };
+        tests[d['import']] = { text: r.note ? r.note : ('added ' + r.added + ', all switched off: switch on what you sell under Catalog' +
+          (r.zdr ? '; ' + r.zdr + ' keep no data (ZDR)' : '') + (r.transcription ? '; ' + r.transcription + ' speech to text' : '')), bad: false };
         refresh();
       }).catch(function (e) { tests[d['import']] = { text: e.message, bad: true }; refresh(); });
     } else if (d.edit) {
@@ -2168,10 +2223,19 @@
       var sgTiers = {}, sgFeatures = {};
       view.querySelectorAll('[data-tier]').forEach(function (el) { sgTiers[el.dataset.tier] = el.value.trim(); });
       view.querySelectorAll('select[data-feature]').forEach(function (el) { sgFeatures[el.dataset.feature] = el.value; });
+      var dpEl = document.getElementById('tier-decision-provider');
+      var dpVal = dpEl ? dpEl.value : null;
       var stopSave = busy('Saving your customers\' AI');
       post('/suggested', { tiers: sgTiers, features: sgFeatures }, 'PUT').then(function () {
+        if (dpVal !== null && dpVal !== ((st0 && st0.decision_provider) || '')) {
+          return saveSettings({ decision_provider: dpVal }).then(function (st) {
+            if (st) st0 = st;
+            myDecProv = dpVal;
+          });
+        }
+      }).then(function () {
         stopSave();
-        sgDraft = { tiers: {}, features: {} };
+        sgDraft = { tiers: {}, features: {}, decision_provider: undefined };
         say('Suggestion saved; customer ships pick it up within five minutes');
         held = [statusEl.innerHTML, statusEl.className];
         later();

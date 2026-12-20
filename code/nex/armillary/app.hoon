@@ -766,7 +766,9 @@
     (refuse 'set-provider' 'providers: over 200' '')
   =/  incoming=json  (gj:arm jon 'provider')
   =/  api=@t   ?:(?=(%reins kind.p) '' (keep-secret incoming old 'api_key' api-key.p))
-  =/  prov=@t  ?:(?=(%reins kind.p) '' (keep-secret incoming old 'provisioning_key' provisioning-key.p))
+  =/  prov=@t
+    ?:  |(?=(%reins kind.p) ?=(%decisions kind.p))  ''
+    (keep-secret incoming old 'provisioning_key' provisioning-key.p)
   =/  row=provider:arm  p(api-key api, provisioning-key prov)
   =/  next=json  [%o (~(put by pm) id.p (en-provider-full:arm row))]
   ;<  ~  bind:m  (over:io (rf 0 / %'providers.json') [[/ %json] next])
@@ -4655,7 +4657,7 @@
   ;<  jon=json  bind:m  (read-json (rf up / %'settings.json'))
   =/  got  (de-settings:arm jon)
   ?:  ?=(%| -.got)
-    (pure:m [130 5.000.000 '' %stub | '' '' stripe-base:arm '' '' '' '' '' 1.440 60 | |])
+    (pure:m [130 5.000.000 '' %stub | '' '' stripe-base:arm '' '' '' '' '' '' 1.440 60 | |])
   (pure:m p.got)
 ::  +two-xx: did the upstream say yes
 ::
@@ -4742,6 +4744,58 @@
   =/  op=json  (pairs:enjs:format ~[['op' s+'drop-provider'] ['id' s+`@t`id]])
   ;<  ~  bind:m  (poke-writer 1 op)
   (send-json eyre-id 200 (pairs:enjs:format ~[['id' s+`@t`id] ['ok' b+&]]))
+::  +decision-tier-model: the decision tier model when it is a
+::  decisions-API model rather than a chat row in the catalog, else ''
+::
+++  decision-tier-model
+  |=  cat=(list model-row:arm)
+  =/  m  (fiber:fiber:nexus ,@t)
+  ^-  form:m
+  ;<  sug=json  bind:m  (read-json (rf 1 / %'suggested.json'))
+  =/  dm=@t  (gs:arm (gj:arm sug 'tiers') 'decision')
+  ?:  =('' dm)  (pure:m '')
+  ?^  (find-model:arm cat dm)  (pure:m '')
+  (pure:m dm)
+::  +probe-decisions: one tiny noul question to a decisions endpoint
+::
+++  probe-decisions
+  |=  [p=provider:arm model=@t]
+  =/  m  (fiber:fiber:nexus ,[status=@ud body=@t text=(unit @t)])
+  ^-  form:m
+  ;<  res=[status=@ud body=@t]  bind:m
+    (post-json (decisions-url:arm base-url.p) api-key.p (decision-test-body:arm model) ~m2)
+  =/  txt=(unit @t)
+    ?.  (two-xx status.res)  ~
+    (decision-test-text:arm (fall (de:json:html body.res) ~))
+  (pure:m [status.res body.res txt])
+::  +serve-test-decisions: test a %decisions provider directly through
+::  its decisions route
+::
+++  serve-test-decisions
+  |=  [eyre-id=@ta p=provider:arm jon=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
+  ;<  dm=@t  bind:m  (decision-tier-model cat)
+  =/  asked=@t  (gs:arm jon 'model')
+  =/  model=@t
+    ?.  =('' asked)  asked
+    ?.  =('' model.p)  model.p
+    dm
+  ?:  =('' model)
+    (send-err eyre-id 400 'model: set a model on this provider or in the decision tier under Catalog to test a call')
+  ;<  res=[status=@ud body=@t text=(unit @t)]  bind:m  (probe-decisions p model)
+  ?:  =(0 status.res)
+    %^  send-json  eyre-id  200
+    (pairs:enjs:format ~[['status' (numb:enjs:format 0)] ['model' s+model] ['text' s+'no answer within two minutes']])
+  ?.  (two-xx status.res)
+    %^  send-json  eyre-id  200
+    (pairs:enjs:format ~[['status' (numb:enjs:format status.res)] ['model' s+model] ['text' s+(read-error:arm body.res)]])
+  ?~  text.res
+    %^  send-json  eyre-id  200
+    (pairs:enjs:format ~[['status' (numb:enjs:format 502)] ['model' s+model] ['text' s+'endpoint answered without decisions answers']])
+  %^  send-json  eyre-id  200
+  (pairs:enjs:format ~[['status' (numb:enjs:format status.res)] ['model' s+model] ['text' s+u.text.res]])
 ::  +serve-test-provider: one tiny chat completion, so the owner sees
 ::  whether the key and the base url work before a customer does
 ::
@@ -4753,14 +4807,36 @@
   =/  p=(unit provider:arm)  (~(get by pm) `@t`id)
   ?~  p  (send-err eyre-id 404 'no such provider')
   ?:  ?=(%reins kind.u.p)  (serve-test-reins eyre-id u.p jon)
+  ?:  ?=(%decisions kind.u.p)  (serve-test-decisions eyre-id u.p jon)
   ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
   =/  mine=(list model-row:arm)
     (skim cat |=(r=model-row:arm &(enabled.r =(provider.r `@t`id))))
   =/  model=@t  ?~(mine (gs:arm jon 'model') upstream.i.mine)
   ::  a provider just added has no row switched on: it is tested by
-  ::  listing its models, which needs no model named
+  ::  listing its models, which needs no model named. An openrouter
+  ::  provider pointed at a decisions-only endpoint answers 404 on
+  ::  /models, so when a decisions-API tier model is configured we
+  ::  probe the decisions route before calling it broken.
   ?:  =('' model)
     ;<  lres=[status=@ud body=@t]  bind:m  (get-json (join-url base-url.u.p '/models') api-key.u.p)
+    ?:  &(?=(%openrouter kind.u.p) =(404 status.lres))
+      ;<  dm=@t  bind:m  (decision-tier-model cat)
+      ?:  =('' dm)
+        %^  send-json  eyre-id  200
+        (pairs:enjs:format ~[['status' (numb:enjs:format 404)] ['model' s+''] ['text' s+(read-error:arm body.lres)]])
+      ;<  dres=[status=@ud body=@t text=(unit @t)]  bind:m  (probe-decisions u.p dm)
+      ?:  &((two-xx status.dres) ?=(^ text.dres))
+        %^  send-json  eyre-id  200
+        %-  pairs:enjs:format
+        :~  ['status' (numb:enjs:format status.dres)]
+            ['model' s+dm]
+            ['text' s+(rap 3 u.text.dres '; no model list (decisions-only endpoint)' ~)]
+        ==
+      ?:  &(!=(0 status.dres) !=(404 status.dres))
+        %^  send-json  eyre-id  200
+        (pairs:enjs:format ~[['status' (numb:enjs:format status.dres)] ['model' s+dm] ['text' s+(read-error:arm body.dres)]])
+      %^  send-json  eyre-id  200
+      (pairs:enjs:format ~[['status' (numb:enjs:format 404)] ['model' s+''] ['text' s+(read-error:arm body.lres)]])
     =/  listed=@ud  (lent (ga:arm (fall (de:json:html body.lres) ~) 'data'))
     %^  send-json  eyre-id  200
     %-  pairs:enjs:format
@@ -4807,11 +4883,34 @@
   =/  p=(unit provider:arm)  (~(get by pm) `@t`id)
   ?~  p  (send-err eyre-id 404 'no such provider')
   ?:  ?=(%reins kind.u.p)  (serve-import-reins eyre-id u.p)
+  ?:  ?=(%decisions kind.u.p)
+    %^  send-json  eyre-id  200
+    %-  pairs:enjs:format
+    :~  ['added' (numb:enjs:format 0)]
+        ['zdr' (numb:enjs:format 0)]
+        ['transcription' (numb:enjs:format 0)]
+        ['note' s+'decisions providers have no model list']
+    ==
   ;<  sj=json  bind:m  (read-json (rf 1 / %'settings.json'))
   =/  pct=@ud  ?:(=(0 (gn:arm sj 'markup_pct')) 130 (gn:arm sj 'markup_pct'))
   ;<  res=[status=@ud body=@t]  bind:m
     (get-json (join-url base-url.u.p '/models') api-key.u.p)
   ?:  =(0 status.res)  (send-err eyre-id 504 'no answer from the provider within two minutes')
+  ?:  &(?=(%openrouter kind.u.p) =(404 status.res))
+    ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
+    ;<  dm=@t  bind:m  (decision-tier-model cat)
+    ?:  =('' dm)
+      (send-err eyre-id 502 'the provider answered 404')
+    ;<  dres=[status=@ud body=@t text=(unit @t)]  bind:m  (probe-decisions u.p dm)
+    ?.  &((two-xx status.dres) ?=(^ text.dres))
+      (send-err eyre-id 502 'the provider answered 404')
+    %^  send-json  eyre-id  200
+    %-  pairs:enjs:format
+    :~  ['added' (numb:enjs:format 0)]
+        ['zdr' (numb:enjs:format 0)]
+        ['transcription' (numb:enjs:format 0)]
+        ['note' s+'no model list (decisions-only endpoint)']
+    ==
   ?.  &((gte status.res 200) (lth status.res 300))
     (send-err eyre-id 502 (cat 3 'the provider answered ' (crip (a-co:co status.res))))
   =/  listing=json  (fall (de:json:html body.res) ~)
@@ -5013,15 +5112,15 @@
     ?:  held  (rap 3 'tiers: ' bad ' is switched off in the catalog; switch it on first' ~)
     (rap 3 'tiers: ' bad ' is not in the catalog' ~)
   ::  and a decision model that is no chat model sold here is one of the
-  ::  decisions API's, which is OpenRouter's, so with no OpenRouter
-  ::  provider nothing could run it
+  ::  decisions API's, so with no decisions or OpenRouter provider
+  ::  nothing could run it
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
   =/  dm=(unit @t)  (~(get by tiers.p.got) 'decision')
   ?:  ?&  ?=(^ dm)
           !(~(has in sold) u.dm)
-          !(lien ~(val by pm) |=(p=provider:arm ?=(%openrouter kind.p)))
+          !(lien ~(val by pm) is-decisions-provider:arm)
       ==
-    (send-err eyre-id 400 'tiers: decision is a chat model the catalog sells, or a decisions model on an OpenRouter provider')
+    (send-err eyre-id 400 'tiers: decision is a chat model the catalog sells, or a decisions model on a decisions or OpenRouter provider')
   ;<  ~  bind:m
     %+  poke-writer  1
     %-  pairs:enjs:format
@@ -5952,13 +6051,9 @@
     (send-err eyre-id 404 'decisions: not offered')
   ?.  =(model (gs:arm jon 'model'))
     (send-err eyre-id 404 (rap 3 'model: decisions are offered on ' model ' only' ~))
-  =/  routers=(list provider:arm)
-    (skim ~(val by pm) |=(p=provider:arm ?=(%openrouter kind.p)))
-  =/  lp=(unit provider:arm)  (~(get by pm) lease-provider.s)
   =/  p=(unit provider:arm)
     ?^  chat  chat
-    ?:  &(?=(^ lp) ?=(%openrouter kind.u.lp))  lp
-    ?~(routers ~ `i.routers)
+    (pick-decision-provider:arm pm decision-provider.s lease-provider.s model)
   ?~  p  (send-err eyre-id 404 'decisions: not offered')
   ;<  a=(unit account:arm)  bind:m  (live-account-at 1 ship.act)
   ?~  a  (send-err eyre-id 403 'forbidden')
