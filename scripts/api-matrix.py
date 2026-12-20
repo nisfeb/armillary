@@ -622,6 +622,10 @@ code, d = curl('POST', API + '/providers/clef/test', {})
 check('testing a decisions provider probes its decisions route directly',
       code == 200 and dictish(d).get('status') == 200 and dictish(d).get('model') == 'clef-2'
       and '0.92' in str(dictish(d).get('text')), (code, d))
+code, d = curl('POST', API + '/providers/clef/test', {'model': 'clef-nocost'})
+check('testing a decisions endpoint that omits cost warns own_free only',
+      code == 200 and dictish(d).get('status') == 200
+      and 'no cost reported' in str(dictish(d).get('text')), (code, d))
 code, d = curl('POST', API + '/providers/clef/import')
 check('importing from a decisions provider answers 200 with 0 added and a note',
       code == 200 and dictish(d).get('added') == 0 and 'no model list' in str(dictish(d).get('note')), (code, d))
@@ -645,6 +649,22 @@ settle()
 code, d = curl('POST', DEC, ask('clef-2'), jar=None, bearer=SEC1)
 check('decision tier naming clef-2 routes to the decisions provider despite lease_provider=stub',
       code == 200 and dictish(dictish(dictish(d).get('answers')).get('urgent')).get('noul') == 0.92, (code, d))
+# changing the active lease_provider away from openrouter is refused with 409
+code, d = curl('PUT', API + '/providers/stub', {'name': 'Stub', 'kind': 'decisions',
+                                                'base_url': STUB + '/v1', 'api_key': ''})
+check('changing the active lease_provider away from openrouter is 409',
+      code == 409 and 'Lease provider' in err_of(d), (code, d))
+# explicit decision_provider=clef overrides even a colliding enabled chat catalog row
+collide = [{'id': 'clef-2', 'provider': 'box', 'upstream': 'stub/decider', 'in': IN, 'out': OUT,
+            'cost_in': COST_IN, 'cost_out': COST_OUT, 'enabled': True}]
+curl('PUT', API + '/catalog', cat + deciders + collide)
+settings(lease_provider='stub', decision_provider='clef')
+settle()
+code, d = curl('POST', DEC, ask('clef-2'), jar=None, bearer=SEC1)
+check('explicit decisions decision_provider overrides a colliding chat catalog row',
+      code == 200 and dictish(dictish(dictish(d).get('answers')).get('urgent')).get('noul') == 0.92, (code, d))
+curl('PUT', API + '/catalog', cat + deciders)
+settle()
 # explicit decision_provider=stub routes clef-2 to stub instead
 settings(lease_provider='stub', decision_provider='stub')
 settle()
@@ -664,6 +684,15 @@ check('an openrouter provider on a decisions-only endpoint falls back to testing
 code, d = curl('POST', API + '/providers/dec-or/import')
 check('and import on it answers 200 with a decisions-only note instead of 502',
       code == 200 and dictish(d).get('added') == 0 and 'decisions-only' in str(dictish(d).get('note')), (code, d))
+# fallback getting 200 without answers reports 502, never false green
+code, d = curl('POST', API + '/providers', {'id': 'bad-ans', 'name': 'BadAns', 'kind': 'openrouter',
+                                            'base_url': STUB + '/dec-bad/v1', 'api_key': ''})
+settle()
+code, d = curl('POST', API + '/providers/bad-ans/test', {})
+check('openrouter fallback getting 200 without answers reports 502 instead of false green',
+      code == 200 and dictish(d).get('status') == 502, (code, d))
+curl('DELETE', API + '/providers/bad-ans')
+settle()
 # a genuinely broken openrouter URL (404 on both /models and /alpha/decisions) still fails
 code, d = curl('POST', API + '/providers', {'id': 'broken-or', 'name': 'BrokenOR', 'kind': 'openrouter',
                                             'base_url': STUB + '/nope/v1', 'api_key': ''})

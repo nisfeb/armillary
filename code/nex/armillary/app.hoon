@@ -764,6 +764,13 @@
   =/  old=(unit json)  (~(get by pm) id.p)
   ?:  &(?=(~ old) (gte ~(wyt by pm) max-providers:arm))
     (refuse 'set-provider' 'providers: over 200' '')
+  ;<  s=settings:arm  bind:m  (settings-of 0)
+  ?:  ?&  ?=(^ old)
+          =('openrouter' (gs:arm u.old 'kind'))
+          !?=(%openrouter kind.p)
+          =(id.p lease-provider.s)
+      ==
+    (refuse 'set-provider' 'kind: clear Lease provider under Payments before changing this provider\'s kind' '')
   =/  incoming=json  (gj:arm jon 'provider')
   =/  api=@t   ?:(?=(%reins kind.p) '' (keep-secret incoming old 'api_key' api-key.p))
   =/  prov=@t
@@ -4727,7 +4734,11 @@
   =/  got  (de-provider:arm with-id)
   ?:  ?=(%| -.got)  (send-err eyre-id 400 p.got)
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
-  ?.  (~(has by pm) `@t`id)  (send-err eyre-id 409 'id: no such provider')
+  =/  was=(unit provider:arm)  (~(get by pm) `@t`id)
+  ?~  was  (send-err eyre-id 409 'id: no such provider')
+  ;<  s=settings:arm  bind:m  (settings-of 1)
+  ?:  &(?=(%openrouter kind.u.was) !?=(%openrouter kind.p.got) =(`@t`id lease-provider.s))
+    (send-err eyre-id 409 'kind: clear Lease provider under Payments before changing this provider\'s kind')
   ;<  ~  bind:m  (poke-provider with-id)
   (send-json eyre-id 200 (en-provider-masked:arm p.got))
 ++  poke-provider
@@ -4760,14 +4771,15 @@
 ::
 ++  probe-decisions
   |=  [p=provider:arm model=@t]
-  =/  m  (fiber:fiber:nexus ,[status=@ud body=@t text=(unit @t)])
+  =/  m  (fiber:fiber:nexus ,[status=@ud body=@t text=(unit @t) priced=?])
   ^-  form:m
   ;<  res=[status=@ud body=@t]  bind:m
     (post-json (decisions-url:arm base-url.p) api-key.p (decision-test-body:arm model) ~m2)
   =/  txt=(unit @t)
     ?.  (two-xx status.res)  ~
     (decision-test-text:arm (fall (de:json:html body.res) ~))
-  (pure:m [status.res body.res txt])
+  =/  priced=?  &((two-xx status.res) ?=(^ (read-cost:aopen body.res)))
+  (pure:m [status.res body.res txt priced])
 ::  +serve-test-decisions: test a %decisions provider directly through
 ::  its decisions route
 ::
@@ -4784,7 +4796,7 @@
     dm
   ?:  =('' model)
     (send-err eyre-id 400 'model: set a model on this provider or in the decision tier under Catalog to test a call')
-  ;<  res=[status=@ud body=@t text=(unit @t)]  bind:m  (probe-decisions p model)
+  ;<  res=[status=@ud body=@t text=(unit @t) priced=?]  bind:m  (probe-decisions p model)
   ?:  =(0 status.res)
     %^  send-json  eyre-id  200
     (pairs:enjs:format ~[['status' (numb:enjs:format 0)] ['model' s+model] ['text' s+'no answer within two minutes']])
@@ -4794,8 +4806,11 @@
   ?~  text.res
     %^  send-json  eyre-id  200
     (pairs:enjs:format ~[['status' (numb:enjs:format 502)] ['model' s+model] ['text' s+'endpoint answered without decisions answers']])
+  =/  msg=@t
+    ?:  priced.res  u.text.res
+    (rap 3 u.text.res '; no cost reported (own_free only)' ~)
   %^  send-json  eyre-id  200
-  (pairs:enjs:format ~[['status' (numb:enjs:format status.res)] ['model' s+model] ['text' s+u.text.res]])
+  (pairs:enjs:format ~[['status' (numb:enjs:format status.res)] ['model' s+model] ['text' s+msg]])
 ::  +serve-test-provider: one tiny chat completion, so the owner sees
 ::  whether the key and the base url work before a customer does
 ::
@@ -4824,14 +4839,18 @@
       ?:  =('' dm)
         %^  send-json  eyre-id  200
         (pairs:enjs:format ~[['status' (numb:enjs:format 404)] ['model' s+''] ['text' s+(read-error:arm body.lres)]])
-      ;<  dres=[status=@ud body=@t text=(unit @t)]  bind:m  (probe-decisions u.p dm)
+      ;<  dres=[status=@ud body=@t text=(unit @t) priced=?]  bind:m  (probe-decisions u.p dm)
       ?:  &((two-xx status.dres) ?=(^ text.dres))
+        =/  cost-note=@t  ?:(priced.dres '' '; no cost reported (own_free only)')
         %^  send-json  eyre-id  200
         %-  pairs:enjs:format
         :~  ['status' (numb:enjs:format status.dres)]
             ['model' s+dm]
-            ['text' s+(rap 3 u.text.dres '; no model list (decisions-only endpoint)' ~)]
+            ['text' s+(rap 3 u.text.dres cost-note '; no /models list (ok for decisions-only; add /v1 if this serves chat)' ~)]
         ==
+      ?:  (two-xx status.dres)
+        %^  send-json  eyre-id  200
+        (pairs:enjs:format ~[['status' (numb:enjs:format 502)] ['model' s+dm] ['text' s+'endpoint answered without decisions answers']])
       ?:  &(!=(0 status.dres) !=(404 status.dres))
         %^  send-json  eyre-id  200
         (pairs:enjs:format ~[['status' (numb:enjs:format status.dres)] ['model' s+dm] ['text' s+(read-error:arm body.dres)]])
@@ -4901,7 +4920,7 @@
     ;<  dm=@t  bind:m  (decision-tier-model cat)
     ?:  =('' dm)
       (send-err eyre-id 502 'the provider answered 404')
-    ;<  dres=[status=@ud body=@t text=(unit @t)]  bind:m  (probe-decisions u.p dm)
+    ;<  dres=[status=@ud body=@t text=(unit @t) priced=?]  bind:m  (probe-decisions u.p dm)
     ?.  &((two-xx status.dres) ?=(^ text.dres))
       (send-err eyre-id 502 'the provider answered 404')
     %^  send-json  eyre-id  200
@@ -4909,7 +4928,7 @@
     :~  ['added' (numb:enjs:format 0)]
         ['zdr' (numb:enjs:format 0)]
         ['transcription' (numb:enjs:format 0)]
-        ['note' s+'no model list (decisions-only endpoint)']
+        ['note' s+'no /models list (ok for decisions-only; add /v1 if this serves chat)']
     ==
   ?.  &((gte status.res 200) (lth status.res 300))
     (send-err eyre-id 502 (cat 3 'the provider answered ' (crip (a-co:co status.res))))
@@ -6025,10 +6044,11 @@
 ::  like the proxy. The model must be the decision tier this vendor
 ::  suggests, so the route is no way to reach any other model. A chat
 ::  model the catalog sells is asked through its own provider
-::  (+decide-on-chat). Any other name is a decisions model: it goes to
-::  the lease provider, else an OpenRouter provider, and is charged the
-::  cost OpenRouter reports at the markup; an answer that reports none
-::  is refused, not given free.
+::  (+decide-on-chat) unless decision_provider explicitly names a
+::  %decisions provider. Any other name is a decisions model:
+::  +pick-decision-provider picks its provider deterministically, and
+::  it is charged the cost reported at the markup; an answer that
+::  reports none is refused, not given free.
 ::
 ++  serve-decisions
   |=  [eyre-id=@ta act=actor jon=json]
@@ -6044,7 +6064,11 @@
   =/  free=?  &(own-free.s =(ship.act our))
   ;<  pm=(map @t provider:arm)  bind:m  (providers-of 1)
   ;<  cat=(list model-row:arm)  bind:m  (catalog-of 1)
-  =/  row=(unit model-row:arm)  (find-model:arm cat model)
+  =/  exp-dec=(unit provider:arm)
+    ?:  =('' decision-provider.s)  ~
+    =/  ep=(unit provider:arm)  (~(get by pm) decision-provider.s)
+    ?:(&(?=(^ ep) ?=(%decisions kind.u.ep)) ep ~)
+  =/  row=(unit model-row:arm)  ?^(exp-dec ~ (find-model:arm cat model))
   =/  chat=(unit provider:arm)  ?~(row ~ (~(get by pm) provider.u.row))
   ::  never leak a private reins decision tier id to remote customers
   ?:  &(?=(^ chat) ?=(%reins kind.u.chat) !free !=(ship.act our))

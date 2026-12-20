@@ -914,10 +914,10 @@
   (cat 3 b '/alpha/decisions')
 ::  +pick-decision-provider: which provider serves a decisions-API model
 ::  that is not a chat row in the catalog. Priority: an explicit
-::  decision_provider setting, a decisions provider naming this model, a
-::  decisions provider with no fixed model, the OpenRouter lease
-::  provider, any OpenRouter provider, any decisions provider. Ties go
-::  in sorted id order so map order never picks at random.
+::  decision_provider setting, a decisions provider naming this model,
+::  the OpenRouter lease provider, any OpenRouter provider, a decisions
+::  provider with no fixed model, any decisions provider. Ties go in
+::  sorted id order so map order never picks at random.
 ::
 ++  pick-decision-provider
   |=  [pm=(map @t provider) dp=@t lp=@t model=@t]
@@ -931,12 +931,12 @@
     ?:  =('' model)  ~
     (skim decs |=(p=provider =(model model.p)))
   ?^  exact  `i.exact
-  =/  open=(list provider)  (skim decs |=(p=provider =('' model.p)))
-  ?^  open  `i.open
   =/  lease=(unit provider)  ?:(=('' lp) ~ (~(get by pm) lp))
   ?:  &(?=(^ lease) ?=(%openrouter kind.u.lease))  lease
   =/  routers=(list provider)  (skim all |=(p=provider ?=(%openrouter kind.p)))
   ?^  routers  `i.routers
+  =/  open=(list provider)  (skim decs |=(p=provider =('' model.p)))
+  ?^  open  `i.open
   ?~(decs ~ `i.decs)
 ::  +decision-test-body: one tiny noul question to test a decisions
 ::  endpoint
@@ -1548,6 +1548,8 @@
   ?:  (gth (met 3 bur) max-url)  [%| 'btcpay_url: at most 500 bytes']
   =/  bst=@t  (gs jon 'btcpay_store')
   ?:  (gth (met 3 bst) max-id)  [%| 'btcpay_store: at most 64 bytes']
+  =/  dp=@t  (gs jon 'decision_provider')
+  ?:  (gth (met 3 dp) max-id)  [%| 'decision_provider: at most 64 bytes']
   =/  amode=?(%stub %live)  ?:(=('live' mode) %live %stub)
   :-  %&
   :*  pct
@@ -1563,7 +1565,7 @@
       (gs jon 'btcpay_key')
       (gs jon 'btcpay_webhook_secret')
       (gs jon 'lease_provider')
-      (gs jon 'decision_provider')
+      dp
       ?.((has-key jon 'stripe_minutes') 1.440 (gn jon 'stripe_minutes'))
       ?.((has-key jon 'btcpay_minutes') 60 (gn jon 'btcpay_minutes'))
       (gb jon 'own_free')

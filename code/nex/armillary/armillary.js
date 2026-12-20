@@ -2225,14 +2225,21 @@
       view.querySelectorAll('select[data-feature]').forEach(function (el) { sgFeatures[el.dataset.feature] = el.value; });
       var dpEl = document.getElementById('tier-decision-provider');
       var dpVal = dpEl ? dpEl.value : null;
+      var dpChanged = dpVal !== null && dpVal !== myDecProv;
       var stopSave = busy('Saving your customers\' AI');
       post('/suggested', { tiers: sgTiers, features: sgFeatures }, 'PUT').then(function () {
-        if (dpVal !== null && dpVal !== ((st0 && st0.decision_provider) || '')) {
-          return saveSettings({ decision_provider: dpVal }).then(function (st) {
-            if (st) st0 = st;
-            myDecProv = dpVal;
-          });
-        }
+        if (!dpChanged) return;
+        // always read fresh settings before PUT so a failed or stale Catalog
+        // load can never overwrite payment settings with defaults
+        return api('/settings').then(function (st) {
+          st0 = st;
+          return saveSettings({ decision_provider: dpVal });
+        }).then(function (st) {
+          if (st) st0 = st;
+          myDecProv = dpVal;
+        }).catch(function (e) {
+          throw new Error('Tiers saved, but decision provider failed: ' + (e.message || e));
+        });
       }).then(function () {
         stopSave();
         sgDraft = { tiers: {}, features: {}, decision_provider: undefined };

@@ -433,6 +433,7 @@
   =/  pm2=(map @t provider:arm)  (malt ~[['open' or1] ['alt' or2]])
   =/  pm3=(map @t provider:arm)  (malt ~[['open' or1] ['clef' d1] ['gen' d2]])
   =/  pm4=(map @t provider:arm)  (malt ~[['clef' d1]])
+  =/  pm5=(map @t provider:arm)  (malt ~[['clef' d1] ['gen' d2]])
   =/  id-of  |=(u=(unit provider:arm) ^-(@t ?~(u '' id.u.u)))
   ;:  weld
     ::  explicit decision_provider beats lease_provider and model match
@@ -444,8 +445,11 @@
     (expect-eq !>('clef') !>((id-of (pick-decision-provider:arm pm1 '' 'open' 'clef-2'))))
     ::  different model falls through fixed-model decisions provider to lease/openrouter
     (expect-eq !>('open') !>((id-of (pick-decision-provider:arm pm1 '' 'open' 'typesafe/jev-1.13'))))
-    ::  generic (blank model) decisions provider picks up unconfigured models
-    (expect-eq !>('gen') !>((id-of (pick-decision-provider:arm pm3 '' 'open' 'karpo-31b'))))
+    ::  blank-model decisions provider does not hijack live Jev from OpenRouter
+    (expect-eq !>('open') !>((id-of (pick-decision-provider:arm pm3 '' 'open' 'typesafe/jev-1.13'))))
+    (expect-eq !>('gen') !>((id-of (pick-decision-provider:arm pm3 'gen' 'open' 'typesafe/jev-1.13'))))
+    ::  with no OpenRouter, blank-model decisions provider serves other models
+    (expect-eq !>('gen') !>((id-of (pick-decision-provider:arm pm5 '' '' 'karpo-31b'))))
     ::  deterministic id sort among openrouter providers when no lease_provider
     (expect-eq !>('alt') !>((id-of (pick-decision-provider:arm pm2 '' '' 'typesafe/jev-1.13'))))
     ::  lease_provider breaks openrouter tie

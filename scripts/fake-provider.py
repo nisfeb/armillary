@@ -233,10 +233,18 @@ class Handler(BaseHTTPRequestHandler):
             if self.bearer() and not self.bearer_ok():
                 self.send(401, {"error": {"message": "bad key"}})
                 return
+            usage = {"input_tokens": 8}
+            if body.get("model") != "clef-nocost":
+                usage["cost"] = 0.0001
             self.send(200, {"id": "dec-only-%d" % STATE["count"],
                             "answers": {k: {"type": "noul", "noul": 0.92}
                                         for k in (body.get("questions") or {})},
-                            "usage": {"input_tokens": 8, "cost": 0.0001}})
+                            "usage": usage})
+            return
+        if path == "/dec-bad/alpha/decisions":
+            # returns 200 without an answers object, so Test fallback must report 502
+            self.read_body()
+            self.send(200, {"ok": True})
             return
         ctype = self.headers.get("content-type") or ""
         if path == "/v1/audio/transcriptions" and ctype.startswith("multipart/form-data"):

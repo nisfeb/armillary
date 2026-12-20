@@ -285,5 +285,7 @@ is(decCard.indexOf('id="tier-decision-provider"') > 0 && decCard.indexOf('value=
 var emptyDecCat = r.catalog([], '', [decProv], 'clef');
 is(emptyDecCat.indexOf('data-tier="decision"') > 0 && emptyDecCat.indexOf('tier-decision-provider') > 0,
   'catalog still renders tiers card when only a decisions provider exists with no chat catalog rows');
+is(jsSrc.indexOf("api('/settings').then(function (st)") > 0 && jsSrc.indexOf('Tiers saved, but decision provider failed:') > 0,
+  'saveSuggested fetches fresh settings before PUT and surfaces partial failure clearly');
 
 console.log('render-check ok');
