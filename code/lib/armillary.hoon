@@ -3891,4 +3891,202 @@
   ^-  json
   =/  rows=(list json)  (prune-topup-budget doc now)
   [%a (skip rows |=(r=json =(idem (gs r 'idem'))))]
+::  ==  direct checkout push and bounded status view
+::
+::  +de-pushed-checkout: validate and normalize a checkout row pushed
+::  by our vendor inside a nudge poke, or ~ when malformed
+::
+++  de-pushed-checkout
+  |=  jon=json
+  ^-  (unit [nonce=@t row=json])
+  ?.  ?=([%o *] jon)  ~
+  =/  nonce=@t  (gs jon 'nonce')
+  ?:  |(=('' nonce) (gth (met 3 nonce) max-id))  ~
+  =/  rail=@t  (gs jon 'rail')
+  ?:  (gth (met 3 rail) max-id)  ~
+  =/  plan=@t  (gs jon 'plan')
+  ?:  (gth (met 3 plan) max-name)  ~
+  =/  status=@t  (gs jon 'status')
+  ?:  |(=('' status) (gth (met 3 status) max-id))  ~
+  =/  url=@t  (gs jon 'url')
+  ?:  (gth (met 3 url) max-pay-url)  ~
+  =/  sid=@t  (gs jon 'sid')
+  ?:  (gth (met 3 sid) max-name)  ~
+  =/  intent=@t  (gs jon 'intent')
+  ?:  (gth (met 3 intent) max-name)  ~
+  =/  expires=@t  (gs jon 'expires')
+  ?:  (gth (met 3 expires) max-name)  ~
+  =/  note=@t  (clip-cord (gs jon 'note') max-url)
+  =/  row=json
+    %-  pairs:enjs:format
+    :~  ['nonce' s+nonce]
+        ['rail' s+rail]
+        ['plan' s+plan]
+        ['amount' (en-num (gn jon 'amount'))]
+        ['url' s+url]
+        ['sid' s+sid]
+        ['intent' s+intent]
+        ['expires' s+expires]
+        ['status' s+status]
+        ['note' s+note]
+    ==
+  `[nonce row]
+::  +merge-checkout-view: merge one pushed checkout row into the stored
+::  view, scoping by vendor, rejecting older out-of-order pushes for the
+::  same nonce via per-row row_rev, bumping view rev, and stamping fetched
+::
+++  merge-checkout-view
+  |=  [view=json vendor=@t nonce=@t row=json rev=@ud now=@da]
+  ^-  json
+  =/  ov=@t  (gs view 'vendor')
+  =/  same-v=?  |(=('' ov) =('' vendor) =(ov vendor))
+  =/  base=json  ?:(same-v view [%o ~])
+  =/  vm=(map @t json)  ?:(?=([%o *] base) p.base ~)
+  =/  cj=json  (gj base 'checkouts')
+  =/  cm=(map @t json)  ?:(?=([%o *] cj) p.cj ~)
+  =/  cur-rev=@ud  (gn base 'rev')
+  =/  next-rev=@ud  ?:((gth rev cur-rev) rev cur-rev)
+  =/  prev=(unit json)  (~(get by cm) nonce)
+  =/  prev-rev=@ud  ?~(prev 0 (gn u.prev 'row_rev'))
+  =/  stamped=json
+    ?.  &(?=([%o *] row) (gth rev 0))  row
+    [%o (~(put by p.row) 'row_rev' (en-num rev))]
+  =/  next-cm=(map @t json)
+    ?:  &(!=(0 prev-rev) (lth rev prev-rev))  cm
+    (~(put by cm) nonce stamped)
+  =.  vm  (~(put by vm) 'checkouts' [%o next-cm])
+  =?  vm  !=('' vendor)  (~(put by vm) 'vendor' s+vendor)
+  =?  vm  (gth next-rev 0)  (~(put by vm) 'rev' (en-num next-rev))
+  [%o (~(put by vm) 'fetched' (en-time now))]
+::  +stamp-checkout-revs: stamp each checkout row in a view that has no
+::  row_rev with the view's rev so later out-of-order pushes and
+::  in-flight peeks compare per-row revisions accurately
+::
+++  stamp-checkout-revs
+  |=  view=json
+  ^-  json
+  ?.  ?=([%o *] view)  view
+  =/  rev=@ud  (gn view 'rev')
+  ?:  =(0 rev)  view
+  =/  cj=json  (gj view 'checkouts')
+  ?.  ?=([%o *] cj)  view
+  =/  stamped=(map @t json)
+    %-  ~(urn by p.cj)
+    |=  [k=@t row=json]
+    ^-  json
+    ?.  ?=([%o *] row)  row
+    ?:  (gth (gn row 'row_rev') 0)  row
+    [%o (~(put by p.row) 'row_rev' (en-num rev))]
+  [%o (~(put by p.view) 'checkouts' [%o stamped])]
+::  +preserve-newer-checkouts: keep pushed checkouts from .old when an
+::  in-flight peek returned an older revision of the same vendor and
+::  account, comparing per-row revisions so newer rows always win
+::
+++  preserve-newer-checkouts
+  |=  [old=json fresh=json]
+  ^-  json
+  =/  f0=json  (stamp-checkout-revs fresh)
+  ?.  &(?=([%o *] old) ?=([%o *] f0))  f0
+  =/  ov=@t  (gs old 'vendor')
+  =/  fv=@t  (gs f0 'vendor')
+  ?:  &(!=('' ov) !=('' fv) !=(ov fv))  f0
+  =/  os=@t  (gs old 'ship')
+  =/  fs=@t  (gs f0 'ship')
+  ?.  |(=('' os) =(os fs))  f0
+  =/  or=@ud  (gn old 'rev')
+  =/  fr=@ud  (gn f0 'rev')
+  ?.  &((gth or fr) (lth (sub or fr) 100))  f0
+  =/  oc=json  (gj old 'checkouts')
+  ?.  ?=([%o *] oc)  f0
+  =/  fc=json  (gj f0 'checkouts')
+  =/  fcm=(map @t json)  ?:(?=([%o *] fc) p.fc ~)
+  =/  merged=(map @t json)
+    %+  roll  ~(tap by p.oc)
+    |=  [[k=@t orow=json] acc=_fcm]
+    =/  frow=(unit json)  (~(get by acc) k)
+    ?~  frow  (~(put by acc) k orow)
+    =/  orr=@ud  (gn orow 'row_rev')
+    =/  frr=@ud  =/(r=@ud (gn u.frow 'row_rev') ?:((gth r 0) r fr))
+    ?:  (gth orr frr)  (~(put by acc) k orow)
+    acc
+  :-  %o
+  %-  ~(gas by p.f0)
+  :~  ['checkouts' [%o merged]]
+      ['rev' (en-num or)]
+  ==
+::  +trim-status-checkouts: strip long checkout URLs from closed rows
+::  in status.json so the status payload stays under grubbery's 8 KB
+::  inline limit; open rows keep their URLs intact
+::
+++  trim-status-checkouts
+  |=  cj=json
+  ^-  json
+  ?.  ?=([%o *] cj)  cj
+  :-  %o
+  %-  ~(urn by p.cj)
+  |=  [k=@t row=json]
+  ^-  json
+  ?.  ?=([%o *] row)  row
+  =/  st=@t  (gs row 'status')
+  ?:  |(=('pending' st) =('processing' st))  row
+  [%o (~(put by p.row) 'url' s+'')]
+::  +cap-checkout-urls: keep URLs on at most .keep newest open checkout
+::  rows (by expires), stripping URLs on all other rows so oversized
+::  open Stripe sessions do not crowd out the status ledger
+::
+++  cap-checkout-urls
+  |=  [cj=json keep=@ud]
+  ^-  json
+  ?.  ?=([%o *] cj)  cj
+  =/  open=(list [k=@t exp=@t])
+    %+  murn  ~(tap by p.cj)
+    |=  [k=@t row=json]
+    ^-  (unit [@t @t])
+    ?.  ?=([%o *] row)  ~
+    =/  st=@t  (gs row 'status')
+    ?.  |(=('pending' st) =('processing' st))  ~
+    `[k (gs row 'expires')]
+  ::  sort newest expires descending (ISO-8601 lexicographic order)
+  =/  sorted=(list [k=@t exp=@t])
+    %+  sort  open
+    |=  [a=[k=@t exp=@t] b=[k=@t exp=@t]]
+    !(aor exp.a exp.b)
+  =/  kept=(set @t)
+    (silt (turn (scag keep sorted) |=([k=@t exp=@t] k)))
+  :-  %o
+  %-  ~(urn by p.cj)
+  |=  [k=@t row=json]
+  ^-  json
+  ?.  ?=([%o *] row)  row
+  ?:  (~(has in kept) k)  row
+  [%o (~(put by p.row) 'url' s+'')]
+::  +fit-status-json: keep status.json safely below grubbery's 8192-byte
+::  inline peek limit so remote reads stay single-RTT. Trims extra open
+::  checkout URLs before shrinking the status ledger (history.json still
+::  carries all 50 rows), and always keeps the newest open pay link.
+::
+++  fit-status-json
+  |=  sj=json
+  ^-  json
+  ?.  ?=([%o *] sj)  sj
+  ?:  (lte (met 3 (jam sj)) 7.200)  sj
+  =/  cj=json  (gj sj 'checkouts')
+  =/  rows=(list json)  (ga sj 'ledger')
+  =/  try
+    |=  [led=@ud keep=@ud]
+    ^-  json
+    :-  %o
+    %-  ~(gas by p.sj)
+    :~  ['ledger' a+(scag led rows)]
+        ['checkouts' (cap-checkout-urls cj keep)]
+    ==
+  =/  c1=json  (try 20 2)
+  ?:  (lte (met 3 (jam c1)) 7.200)  c1
+  =/  c2=json  (try 10 2)
+  ?:  (lte (met 3 (jam c2)) 7.200)  c2
+  =/  c3=json  (try 5 2)
+  ?:  (lte (met 3 (jam c3)) 7.200)  c3
+  =/  c4=json  (try 5 1)
+  ?:  (lte (met 3 (jam c4)) 7.200)  c4
+  (try 0 1)
 --

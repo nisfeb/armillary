@@ -297,14 +297,16 @@
     return apiJson('/usage' + (opts.fresh ? '?fresh=1' : ''));
   }
 
-  function pollCheckout(nonce, onStatus, signal) {
+  function pollCheckout(nonce, onStatus, signal, rail) {
     var t0 = Date.now();
     var polls = 0;
+    var noun = rail === 'btcpay' ? 'invoice' : 'checkout link';
     return new Promise(function (resolve, reject) {
       function step() {
         if (signal && signal.aborted) return reject(new Error('cancelled'));
         polls++;
-        apiJson('/checkout/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1'))
+        var nudge = (polls === 5 || polls === 12 || polls === 25 || polls === 45) ? '?nudge=1' : '';
+        apiJson('/checkout/' + encodeURIComponent(nonce) + nudge)
           .then(function (p) {
             if (signal && signal.aborted) return reject(new Error('cancelled'));
             if (p.phase === 'answered') return resolve(p);
@@ -312,9 +314,9 @@
               return reject(new Error('Checkout timed out waiting for vendor. Open Armillary to check status.'));
             }
             if (onStatus) {
-              onStatus(p.phase === 'sent' ? 'Waiting for checkout link...' : 'Sending order to vendor...');
+              onStatus(p.phase === 'sent' ? 'Waiting for ' + noun + '...' : 'Sending order to vendor...');
             }
-            setTimeout(step, 1500);
+            setTimeout(step, 1000);
           })
           .catch(reject);
       }
@@ -333,7 +335,6 @@
     } else if ((rail === 'stored-card' || rail === 'auto') && !opts.plan && body.amount > 0) {
       body.idempotency_key = nextIdemKey(body.amount);
     }
-    var tab = opts.openWindow || null;
     var onStatus = typeof opts.onStatus === 'function' ? opts.onStatus : function () {};
 
     onStatus(rail === 'stored-card' ? 'Charging saved card...' : 'Starting top-up...');
@@ -344,49 +345,36 @@
       body: JSON.stringify(body),
     }).then(function (res) {
       if (res.method === 'stored-card' && res.status === 'paid') {
-        if (tab) { try { tab.close(); } catch (_) {} }
         onStatus('Added ' + formatUsd(res.credited || res.amount, false) + ' to your balance.', 'ok');
         return res;
       }
       if (res.method === 'stored-card' && res.status === 'pending') {
-        if (tab) { try { tab.close(); } catch (_) {} }
         onStatus(res.message || 'Charge is processing. Balance updates automatically.');
         return res;
       }
       if (res.method === 'stored-card' && res.status === 'requires_action') {
         var actionUrl = webUrl(res.url);
-        if (actionUrl && tab) {
-          try { tab.location.replace(actionUrl); } catch (_) {}
-        }
         onStatus(res.message || 'Additional card confirmation required.', '', actionUrl ? { url: actionUrl, label: 'Confirm card payment' } : null);
         return res;
       }
       if (res.method === 'checkout' && res.nonce) {
+        var rRail = res.rail || rail || 'stripe';
+        var openLabel = rRail === 'btcpay' ? 'Open invoice' : 'Open checkout';
+        var readyMsg = rRail === 'btcpay' ? 'Invoice ready.' : 'Checkout ready.';
         if (webUrl(res.url)) {
-          if (tab) { try { tab.location.replace(webUrl(res.url)); } catch (_) {} }
-          onStatus('Checkout ready.', '', { url: webUrl(res.url), label: 'Open checkout' });
+          onStatus(readyMsg, 'ok', { url: webUrl(res.url), label: openLabel });
           return res;
         }
-        return pollCheckout(res.nonce, onStatus, opts.signal).then(function (p) {
+        return pollCheckout(res.nonce, onStatus, opts.signal, rRail).then(function (p) {
           var url = webUrl(p.url);
           if (!url || p.status === 'refused' || p.status === 'unavailable') {
-            if (tab) { try { tab.close(); } catch (_) {} }
             throw new Error(p.note || p.status || 'Checkout refused');
           }
-          if (tab) {
-            try { tab.location.replace(url); } catch (_) {}
-            onStatus('Checkout opened in a new tab. Balance updates automatically.', '', { url: url, label: 'Open checkout' });
-          } else {
-            onStatus('Checkout ready.', '', { url: url, label: 'Open checkout' });
-          }
-          return { ok: true, method: 'checkout', rail: res.rail || 'stripe', nonce: res.nonce, url: url, status: p.status };
+          onStatus(readyMsg, 'ok', { url: url, label: openLabel });
+          return { ok: true, method: 'checkout', rail: rRail, nonce: res.nonce, url: url, status: p.status };
         });
       }
-      if (tab) { try { tab.close(); } catch (_) {} }
       return res;
-    }).catch(function (err) {
-      if (tab) { try { tab.close(); } catch (_) {} }
-      throw err;
     });
   }
 
@@ -421,6 +409,7 @@
       armedPreset: 0,
       amountText: '',
       statusText: '',
+      statusLive: '',
       statusHtml: '',
       statusTone: '',
       fallbackAmount: 0,
@@ -428,10 +417,12 @@
     var destroyed = false;
     var watchTimer = null;
     var pollTimer = null;
+    var busyTick = null;
     var abortCtrl = null;
 
     function stopWatch() {
       if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
+      if (busyTick) { clearInterval(busyTick); busyTick = null; }
       if (abortCtrl) { try { abortCtrl.abort(); } catch (_) {} abortCtrl = null; }
     }
 
@@ -445,7 +436,7 @@
       var html = renderBadge(data, { open: state.open, loadError: state.loadError });
       if (state.open && data) html += renderPopover(data, state);
       bodyEl.innerHTML = html;
-      var liveMsg = state.statusText || (state.statusHtml ? state.statusHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
+      var liveMsg = state.statusLive || state.statusText || (state.statusHtml ? state.statusHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
       if (liveMsg !== lastLive) {
         lastLive = liveMsg;
         liveEl.textContent = liveMsg;
@@ -508,6 +499,7 @@
           if (Number(d.balance || 0) > baseBal) {
             writeSharedIdem(null);
             state.statusText = 'Balance updated: ' + (d.balance_text || formatUsd(d.balance, !!d.free));
+            state.statusLive = state.statusText;
             state.statusHtml = '';
             state.statusTone = 'ok';
             draw();
@@ -534,20 +526,25 @@
       var beforeBal = data ? Number(data.balance || 0) : 0;
       var linked = !!(data && data.topup && data.topup.stored_card && data.topup.stored_card.linked);
       var rail = explicitRail || state.rail || (linked ? 'stored-card' : 'stripe');
-      var useCheckoutTab = rail === 'stripe' || rail === 'btcpay' || (!linked && rail === 'auto');
-      var tab = null;
-      if (useCheckoutTab) {
-        try {
-          tab = window.open('', '_blank');
-          if (tab) { tab.opener = null; tab.document.title = 'Armillary Checkout'; }
-        } catch (_) { tab = null; }
-      }
+      var startedAt = Date.now();
+      var baseMsg = rail === 'stored-card' ? 'Charging saved card...'
+        : (rail === 'btcpay' ? 'Generating Bitcoin invoice...' : 'Generating checkout...');
       state.busy = true;
       state.fallbackAmount = 0;
       state.statusTone = '';
       state.statusHtml = '';
-      state.statusText = rail === 'stored-card' ? 'Charging saved card...' : 'Opening checkout...';
+      state.statusLive = baseMsg;
+      state.statusText = baseMsg + ' (0 s)';
       draw();
+      if (busyTick) { clearInterval(busyTick); busyTick = null; }
+      busyTick = setInterval(function () {
+        if (destroyed || !state.busy) return;
+        state.statusText = baseMsg + ' (' + Math.round((Date.now() - startedAt) / 1000) + ' s)';
+        draw();
+      }, 1000);
+      function stopBusyTick() {
+        if (busyTick) { clearInterval(busyTick); busyTick = null; }
+      }
 
       abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var idemKey = rail === 'stored-card' || rail === 'auto' ? nextIdemKey(amountMicro) : '';
@@ -555,22 +552,28 @@
         amount: amountMicro,
         rail: rail,
         idempotencyKey: idemKey,
-        openWindow: tab,
         signal: abortCtrl ? abortCtrl.signal : undefined,
         onStatus: function (msg, tone, link) {
           if (destroyed) return;
           state.statusTone = tone || '';
           if (link && webUrl(link.url)) {
+            stopBusyTick();
+            state.statusLive = msg;
             state.statusText = '';
             state.statusHtml = esc(msg) + ' <a href="' + esc(webUrl(link.url)) + '" target="_blank" rel="noopener">' + esc(link.label || 'Open') + '</a>';
           } else {
+            baseMsg = msg;
+            state.statusLive = msg;
             state.statusHtml = '';
-            state.statusText = msg;
+            var terminal = (tone === 'ok' || tone === 'bad');
+            if (terminal) stopBusyTick();
+            state.statusText = (state.busy && !terminal) ? (msg + ' (' + Math.round((Date.now() - startedAt) / 1000) + ' s)') : msg;
           }
           draw();
         },
       }).then(function (res) {
         if (destroyed) return;
+        stopBusyTick();
         state.busy = false;
         if (res && res.method === 'stored-card' && res.status === 'paid') {
           writeSharedIdem(null);
@@ -596,10 +599,12 @@
         }
       }).catch(function (err) {
         if (destroyed) return;
+        stopBusyTick();
         state.busy = false;
         state.statusTone = 'bad';
         state.statusHtml = '';
         state.statusText = (err && err.message) || 'Top-up failed.';
+        state.statusLive = state.statusText;
         var definite = !!(err && err.data && err.data.ambiguous === false);
         var canFb = !!(err && err.data && err.data.fallback_available === true && !err.data.ambiguous);
         if (definite) writeSharedIdem(null);
@@ -661,6 +666,7 @@
             state.statusTone = '';
             state.statusHtml = '';
             state.statusText = 'Click again to charge ' + formatUsd(pamt, false) + ' to your saved card.';
+            state.statusLive = state.statusText;
             draw();
           }
         } else {
@@ -685,6 +691,7 @@
         state.statusTone = 'bad';
         state.statusHtml = '';
         state.statusText = 'Enter a dollar amount above zero.';
+        state.statusLive = state.statusText;
         draw();
         return;
       }

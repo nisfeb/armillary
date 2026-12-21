@@ -1057,14 +1057,15 @@
   }
   // the plans the vendor sells, as buttons. A top-up plan credits what
   // it costs; a subscription says how often it charges.
-  function planButtons(plans) {
+  function planButtons(plans, dis) {
     if (!plans || !plans.length) return '';
+    var d = dis ? ' disabled' : '';
     return '<div class="field wide"><label>Plans</label><div>' +
       plans.map(function (p) {
         var how = p.kind === 'subscription'
           ? ' per ' + esc(p.interval || 'month')
           : ' for $' + esc(dollars(p.credit)) + ' of credit';
-        return '<button data-buy="' + esc(p.id) + '">' + esc(p.name) +
+        return '<button data-buy="' + esc(p.id) + '"' + d + '>' + esc(p.name) +
           ' &middot; $' + esc(dollars(p.price)) + how + '</button> ';
       }).join('') + '</div></div>';
   }
@@ -1239,6 +1240,55 @@
       '<div class="field"><label>&nbsp;</label><button data-set-vendor="1">Save</button>' +
       '<button data-refresh-view="1">Refresh</button></div></div></div>';
   }
+  // +checkoutProgressBox: inline invoice generation timer and ready/error
+  // UI rendered directly inside the Account top-up panel so the user
+  // never leaves Armillary while waiting for a checkout link.
+  function checkoutLabel(co) {
+    var kind = co.rail === 'btcpay' ? 'Bitcoin invoice' : 'checkout';
+    if (co.planName) return co.planName + ' ' + kind;
+    if (co.amount > 0) return '$' + dollars(co.amount) + ' ' + kind;
+    return co.rail === 'btcpay' ? 'Bitcoin invoice' : 'Checkout';
+  }
+  function checkoutProgressBox(co) {
+    if (!co) return '';
+    var lbl = checkoutLabel(co);
+    var secs = Math.max(0, Math.round(Number(co.elapsed || 0)));
+    if (co.phase === 'working') {
+      return '<div id="checkout-progress" class="checkout-progress is-working" role="status" aria-live="polite">' +
+        '<div class="checkout-progress-main">' +
+        '<span class="checkout-spinner" aria-hidden="true"></span>' +
+        '<div class="checkout-progress-copy">' +
+        '<div class="checkout-progress-title" id="checkout-progress-title">Generating ' + esc(lbl) + '</div>' +
+        '<div class="checkout-progress-detail" id="checkout-progress-detail">' + esc(co.msg || 'Placing the order on your ship') + '</div>' +
+        '</div></div>' +
+        '<div class="checkout-progress-meta">' +
+        '<span class="checkout-timer" id="checkout-progress-timer" aria-hidden="true">' + esc(secs + ' s') + '</span>' +
+        '</div></div>';
+    }
+    if (co.phase === 'ready') {
+      var safe = webUrl(co.url);
+      var openLbl = co.rail === 'btcpay' ? 'Open invoice' : 'Open checkout';
+      return '<div id="checkout-progress" class="checkout-progress is-ready" role="status" aria-live="polite">' +
+        '<div class="checkout-progress-main">' +
+        '<div class="checkout-progress-copy">' +
+        '<div class="checkout-progress-title">' + esc(lbl.charAt(0).toUpperCase() + lbl.slice(1) + ' ready') + '</div>' +
+        '<div class="checkout-progress-detail">Generated in ' + esc(secs + ' s') + '. Balance updates automatically after payment.</div>' +
+        '</div></div>' +
+        '<div class="checkout-progress-actions">' +
+        (safe ? '<a class="btn primary" href="' + esc(safe) + '" target="_blank" rel="noopener">' + esc(openLbl) + '</a>' : '') +
+        '<button type="button" data-dismiss-checkout="1">Dismiss</button>' +
+        '</div></div>';
+    }
+    return '<div id="checkout-progress" class="checkout-progress is-bad" role="alert">' +
+      '<div class="checkout-progress-main">' +
+      '<div class="checkout-progress-copy">' +
+      '<div class="checkout-progress-title">Could not generate ' + esc(co.rail === 'btcpay' ? 'invoice' : 'checkout') + '</div>' +
+      '<div class="checkout-progress-detail">' + esc(co.error || 'Checkout failed.') + '</div>' +
+      '</div></div>' +
+      '<div class="checkout-progress-actions">' +
+      '<button type="button" data-dismiss-checkout="1">Dismiss</button>' +
+      '</div></div>';
+  }
   function myAccount(d, plans, reins, provs, cat) {
     reins = reins || myReins;
     plans = plans || [];
@@ -1270,6 +1320,8 @@
     var hb = (d && d.host_billing) || {};
     var linked = !!hb.linked;
     var presets = [5000000, 10000000, 25000000];
+    var coBusy = !!(activeCheckout && activeCheckout.phase === 'working');
+    var dis = coBusy ? ' disabled' : '';
     out += '<div class="card hero-card">' +
       '<div class="hero-top">' +
       '<div class="hero-balance-wrap">' +
@@ -1292,11 +1344,11 @@
       '</div>' +
       '<div class="preset-row">' +
       presets.map(function (amt) {
-        return '<button type="button" class="preset-btn" data-quick-topup="' + amt + '">$' + esc(dollars(amt, 0)) + '</button>';
+        return '<button type="button" class="preset-btn" data-quick-topup="' + amt + '"' + dis + '>$' + esc(dollars(amt, 0)) + '</button>';
       }).join('') +
       '</div>' +
       '<div class="inline">' +
-      planButtons(plans) +
+      planButtons(plans, coBusy) +
       '<div class="field"><label for="t-amount">Top up, dollars</label><input id="t-amount" value="" placeholder="5.00" inputmode="decimal"></div>' +
       '<div class="field"><label>Rail</label>' +
       '<span class="rails">' +
@@ -1304,8 +1356,10 @@
       '<label><input type="radio" name="rail" value="stripe"' + (linked ? '' : ' checked') + '> ' + (linked ? 'Stripe checkout' : 'Card') + '</label> ' +
       '<label><input type="radio" name="rail" value="btcpay"> Bitcoin</label></span>' +
       (plans.some(function (p) { return p.kind === 'subscription'; }) ? '<span class="muted">Subscriptions are card only.</span>' : '') + '</div>' +
-      '<div class="field"><label>&nbsp;</label><button class="primary" data-topup="1">Top up</button></div>' +
-      '</div></div></div>';
+      '<div class="field"><label>&nbsp;</label><button class="primary" data-topup="1"' + dis + '>Top up</button></div>' +
+      '</div>' +
+      checkoutProgressBox(activeCheckout) +
+      '</div></div>';
     out += reinsAccountCard(d, reins, provs, cat);
     out += checkoutRows(d && d.checkouts, true);
     out += usageCard(d);
@@ -1424,6 +1478,7 @@
   var myReinsProvs = [];
   var myReinsCat = null;
   var watchSaid = { text: '', cls: '' };    // the line the Balance card shows
+  var activeCheckout = null;                 // inline checkout timer/result state
   var render = {
     esc: esc, dollars: dollars, micro: micro, margin: margin,
     providers: providers, reinsSummary: reinsSummary, reinsBanner: reinsBanner, reinsAccountCard: reinsAccountCard, ownUse: ownUse,
@@ -1433,7 +1488,7 @@
     subscriptionLine: subscriptionLine,
     myAccount: myAccount, myKeys: myKeys, myLease: myLease, buyCatalog: buyCatalog,
     usage: usage, usageGaugeData: usageGaugeData, usageGauge: usageGauge, usageCard: usageCard,
-    checkoutRows: checkoutRows, freshness: freshness, suggestedCard: suggestedCard, braveCard: braveCard, rankModels: rankModels, catalog: catalog, buyCatalog: buyCatalog, myData: myData, vendorData: vendorData, ledger: ledger, bars: bars, rateOf: rateOf, runway: runway,
+    checkoutRows: checkoutRows, checkoutProgressBox: checkoutProgressBox, freshness: freshness, suggestedCard: suggestedCard, braveCard: braveCard, rankModels: rankModels, catalog: catalog, buyCatalog: buyCatalog, myData: myData, vendorData: vendorData, ledger: ledger, bars: bars, rateOf: rateOf, runway: runway,
     route: route, sseEvent: sseEvent, pickModels: pickModels,
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = render; }
@@ -1464,16 +1519,6 @@
   var held = null;                     // [html, class] the next redraw puts back
 
   function say(msg, bad) { statusEl.textContent = msg; statusEl.className = 'status' + (bad ? ' bad' : ''); }
-  // +startCheckout: a checkout from a plan or an amount, said step by
-  // step in the status line and in the new tab, while the button says it
-  // is busy. The tab opens inside the click: one opened after the vendor
-  // answers comes too late, and the browser blocks it without a word.
-  // the new tab is its own document, so it carries the page's two
-  // palettes itself and follows the system the same way
-  var TAB_STYLE = '<style>:root{color-scheme:light dark}' +
-    'body{margin:0;font:17px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#14161c;background:#f5f4f0}' +
-    'div{max-width:34rem;margin:18vh auto;padding:0 1rem;text-align:center}.bad{color:#c23b2b}' +
-    '@media (prefers-color-scheme:dark){body{color:#f0f2f7;background:#0f1116}.bad{color:#f87171}}</style>';
   // +startInSituTopup: charge the linked Infinitum Systems stored card
   // without leaving the page. Guards against concurrent top-ups, sends a
   // stable idempotency key per intent, and only offers Stripe checkout
@@ -1588,70 +1633,147 @@
       }
     });
   }
-  function startCheckout(body, btn) {
-    var tab = window.open('', '_blank');
-    if (tab) { tab.opener = null; tab.document.title = 'Checkout'; }
+  var wakeCheckoutPoll = null;
+  var checkoutSeq = 0;
+  function syncCheckoutBox(timerOnly) {
+    var existing = document.getElementById('checkout-progress');
+    if (!activeCheckout) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    if (timerOnly && existing && activeCheckout.phase === 'working') {
+      var tEl = document.getElementById('checkout-progress-timer');
+      var dEl = document.getElementById('checkout-progress-detail');
+      if (tEl) tEl.textContent = Math.max(0, Math.round(activeCheckout.elapsed || 0)) + ' s';
+      var nextMsg = activeCheckout.msg || '';
+      if (dEl && dEl.textContent !== nextMsg) dEl.textContent = nextMsg;
+      return;
+    }
+    var html = checkoutProgressBox(activeCheckout);
+    if (existing) {
+      existing.outerHTML = html;
+      return;
+    }
+    var panel = view.querySelector('.topup-panel');
+    if (panel) panel.insertAdjacentHTML('beforeend', html);
+  }
+  // +startCheckout: generate a Stripe or BTCPay checkout inline inside
+  // the Armillary UI without opening a blank loading tab or redirecting
+  // the user away from the view they are in.
+  function startCheckout(body, btn, meta) {
+    if (topupBusy || (activeCheckout && activeCheckout.phase === 'working')) return;
+    meta = meta || {};
     var who = myVendor || 'the vendor';
-    var t0 = Date.now(), polls = 0, label = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Opening checkout…';
-    // the seconds count on their own, so a wait never looks frozen
-    var cur = '', tick = setInterval(function () { if (cur) tell(cur); }, 1000);
-    function tell(msg, bad, html) {
-      cur = bad ? '' : msg;
-      var line = msg + (bad ? '' : ' (' + Math.round((Date.now() - t0) / 1000) + ' s)');
-      say(line, bad);
-      if (!tab) return;
-      try {
-        tab.document.body.innerHTML = TAB_STYLE +
-          '<div class="' + (bad ? 'bad' : '') + '">' + esc(line) + (html || '') + '</div>';
-      } catch (e) { /* the tab has left for the checkout */ }
-    }
-    function done() {
+    var t0 = Date.now(), polls = 0, label = btn ? btn.textContent : '';
+    var seq = ++checkoutSeq;
+    var pollTimer = null;
+    var polling = false;
+    var finished = false;
+    var noun = body.rail === 'btcpay' ? 'invoice' : 'checkout';
+    setTopupButtonsDisabled(true);
+    if (btn) btn.textContent = 'Generating…';
+    activeCheckout = {
+      id: seq,
+      nonce: '',
+      rail: body.rail || 'stripe',
+      amount: Number(meta.amount || body.amount || 0),
+      planName: meta.planName || '',
+      phase: 'working',
+      msg: 'Placing the order on your ship',
+      startedAt: t0,
+      elapsed: 0,
+      url: '',
+      error: '',
+    };
+    syncCheckoutBox(false);
+    say('');
+    var tick = setInterval(function () {
+      if (finished || !activeCheckout || activeCheckout.id !== seq) return;
+      activeCheckout.elapsed = Math.round((Date.now() - t0) / 1000);
+      syncCheckoutBox(true);
+    }, 1000);
+    function finish() {
+      if (finished) return;
+      finished = true;
       clearInterval(tick);
-      held = [statusEl.innerHTML, statusEl.className];
-      btn.disabled = false; btn.textContent = label; later();
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      wakeCheckoutPoll = null;
+      setTopupButtonsDisabled(false);
+      if (btn && document.contains(btn)) btn.textContent = label;
+      later();
     }
-    function fail(e) { tell(e.message, true, '<p>You can close this tab.</p>'); done(); }
+    function fail(msg) {
+      if (activeCheckout && activeCheckout.id === seq) {
+        activeCheckout.phase = 'error';
+        activeCheckout.elapsed = Math.round((Date.now() - t0) / 1000);
+        activeCheckout.error = msg;
+        syncCheckoutBox(false);
+      }
+      finish();
+    }
     function land(p) {
       // the url is the vendor's: only a web address is followed, never a
       // javascript: one, which would run here with this ship's login
       if (!webUrl(p.url) || p.status === 'refused' || p.status === 'unavailable') {
-        tell(who + ' refused the checkout: ' + (p.note || p.status), true, '<p>You can close this tab.</p>');
-        return done();
+        return fail(who + ' refused the ' + noun + ': ' + (p.note || p.status));
       }
-      if (tab) {
-        tell('Checkout ready; opening it');
-        tab.location.replace(webUrl(p.url));
-        say('Checkout opened in a new tab');
-      } else {
-        // a blocker refused even the tab opened in the click: a link is
-        // a click of its own, which no blocker refuses
-        statusEl.innerHTML = 'Checkout ready: <a href="' + esc(webUrl(p.url)) + '" target="_blank" rel="noopener">open it</a>';
-        statusEl.className = 'status';
+      if (activeCheckout && activeCheckout.id === seq) {
+        activeCheckout.nonce = p.nonce;
+        activeCheckout.phase = 'ready';
+        activeCheckout.elapsed = Math.round((Date.now() - t0) / 1000);
+        activeCheckout.url = webUrl(p.url);
+        syncCheckoutBox(false);
       }
       watch(p.nonce);
-      done();
+      finish();
     }
-    tell('Placing the order on your ship');
     body.wait = false;
     post('/checkout', body).then(function (r) {
-      (function poll() {
+      if (finished) return;
+      if (activeCheckout && activeCheckout.id === seq) activeCheckout.nonce = r.nonce;
+      var pollErrs = 0;
+      function poll() {
+        if (finished || polling) return;
+        polling = true;
         polls++;
-        api('/checkout/' + seg(r.nonce) + (polls % 2 ? '' : '?nudge=1')).then(function (p) {
+        var nudge = (polls === 5 || polls === 12 || polls === 25 || polls === 45) ? '?nudge=1' : '';
+        api('/checkout/' + seg(r.nonce) + nudge).then(function (p) {
+          polling = false;
+          pollErrs = 0;
+          if (finished) return;
           p.nonce = r.nonce;
           if (p.phase === 'answered') return land(p);
           if (Date.now() - t0 > 90000) {
-            tell('No answer from ' + who + ' in 90 s. Your ship keeps asking; the checkout will appear under Checkouts with an Open link', true, '<p>You can close this tab.</p>');
-            return done();
+            watch(r.nonce);
+            return fail('No answer from ' + who + ' in 90 s. Your ship keeps asking; the ' + noun + ' will appear under Checkouts with an Open link.');
           }
-          tell(p.phase === 'sent' ? 'Sent to ' + who + '; waiting for the checkout'
-            : p.phase === 'queued' ? 'Sending the order to ' + who
-            : 'Placing the order on your ship');
-          setTimeout(poll, 1500);
-        }).catch(fail);
-      })();
-    }).catch(fail);
+          if (activeCheckout && activeCheckout.id === seq) {
+            activeCheckout.elapsed = Math.round((Date.now() - t0) / 1000);
+            activeCheckout.msg = p.phase === 'sent' ? 'Waiting for ' + who + ' to generate the ' + noun
+              : p.phase === 'queued' ? 'Sending the order to ' + who
+              : 'Placing the order on your ship';
+            syncCheckoutBox(true);
+          }
+          pollTimer = setTimeout(poll, 1000);
+        }).catch(function (e) {
+          polling = false;
+          if (finished) return;
+          pollErrs++;
+          if (pollErrs <= 3 && Date.now() - t0 <= 90000) {
+            pollTimer = setTimeout(poll, 1500);
+            return;
+          }
+          watch(r.nonce);
+          fail((e && e.message) || 'Checkout failed; check Checkouts below before retrying.');
+        });
+      }
+      wakeCheckoutPoll = function () {
+        if (finished || polling) return;
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        poll();
+      };
+      poll();
+    }).catch(function (e) { fail((e && e.message) || 'Checkout failed.'); });
   }
   // +busy: the status line saying .msg with its seconds counting, until
   // the function it answers is called
@@ -1704,20 +1826,22 @@
       api('/account?fresh=1').then(function (d) {
         if (d && d.balance !== undefined) noteBalance(d.balance);
         checking = 0; last = Date.now(); waiting = '';
-        var w = watched(), rows = d.checkouts || {}, said = '', cls = '';
+        var w = watched(), rows = d.checkouts || {}, said = '', cls = '', clearedBox = false;
         Object.keys(w).forEach(function (n) {
-          var r = rows[n] || {}, age = Date.now() - w[n], amt = '$' + dollars(r.amount);
-          if (r.status === 'paid') { said = 'Payment received: ' + amt + ' added.'; cls = 'pos'; delete w[n]; }
-          else if (r.status === 'failed') { said = 'The ' + amt + ' payment did not go through.'; cls = 'neg'; delete w[n]; }
-          else if (r.status === 'expired') { said = 'The ' + amt + ' checkout expired before it was paid.'; delete w[n]; }
-          else if (r.status === 'cancelled' || r.status === 'refused') { delete w[n]; }
+          var r = rows[n] || {}, age = Date.now() - w[n], amt = r.amount ? ('$' + dollars(r.amount) + ' ') : '';
+          if (r.status === 'paid') { said = 'Payment received: ' + (amt ? amt.trim() + ' added.' : 'balance updated.'); cls = 'pos'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'failed') { said = 'The ' + amt + 'payment did not go through.'; cls = 'neg'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'expired') { said = 'The ' + amt + 'checkout expired before it was paid.'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'cancelled' || r.status === 'refused') { delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
           else if (r.status === 'processing') {
             if (age > 2 * 3600000) delete w[n];
-            else waiting = 'Bitcoin payment of ' + amt + ' seen; waiting for confirmations, usually ten to twenty minutes.';
+            else waiting = 'Bitcoin payment' + (amt ? ' of ' + amt.trim() : '') + ' seen; waiting for confirmations, usually ten to twenty minutes.';
           } else if (age > 15 * 60000) {
-            said = 'Stopped watching the ' + amt + ' checkout after fifteen minutes. Refresh reads the balance again.'; delete w[n];
-          } else if (!waiting) waiting = 'Waiting for your ' + amt + ' payment. It shows here as soon as ' + (myVendor || 'the vendor') + ' has it.';
+            said = 'Stopped watching the ' + amt + 'checkout after fifteen minutes. Refresh reads the balance again.'; delete w[n];
+            if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; }
+          } else if (!waiting) waiting = 'Waiting for your ' + amt + 'payment. It shows here as soon as ' + (myVendor || 'the vendor') + ' has it.';
         });
+        if (clearedBox) syncCheckoutBox(false);
         setWatched(w);
         // the fresh read stored the new balance; a redraw shows it, unless
         // the person is typing into the page
@@ -2288,6 +2412,9 @@
         held = [statusEl.innerHTML, statusEl.className];
         later();
       }).catch(function (e) { stopBrave(); say(e.message, true); });
+    } else if (d.dismissCheckout) {
+      activeCheckout = null;
+      syncCheckoutBox(false);
     } else if (d.cancelCheckout) {
       cancelCheckout(d.cancelCheckout, b);
     } else if (d.refreshView) {
@@ -2639,7 +2766,7 @@
         }
         buyRail = 'stripe';
       }
-      startCheckout({ rail: buyRail, plan: d.buy }, b);
+      startCheckout({ rail: buyRail, plan: d.buy }, b, { planName: plan.name || d.buy, amount: Number(plan.price || 0) });
     } else if (d.cancelSub) {
       if (!confirm('Cancel the subscription at the end of the period?')) return;
       post('/cancel-subscription').then(function () { say('asked the vendor to cancel'); later(); })
@@ -2686,6 +2813,7 @@
     return !!(el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') && view.contains(el));
   }
   function bumped() {
+    if (wakeCheckoutPoll) wakeCheckoutPoll();
     if (!idle()) return;
     clearTimeout(timer);
     timer = setTimeout(function () { if (idle()) refresh(); }, 300);

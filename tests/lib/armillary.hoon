@@ -1872,4 +1872,213 @@
     (expect-eq !>('a') !>((clip-cord:arm 'a•b' 2)))
     (expect-eq !>('a•') !>((clip-cord:arm 'a•b' 4)))
   ==
+++  test-pushed-checkout-and-status-fit
+  =/  t0=@da  ~2026.10.20..12.00.00
+  =/  long-note=@t  (crip (reap 600 'e'))
+  =/  raw=json
+    %-  pairs:enjs:format
+    :~  ['nonce' s+'n1']
+        ['rail' s+'btcpay']
+        ['plan' s+'']
+        ['amount' (en-num:arm 5.000.000)]
+        ['url' s+'https://btcpay.example/i/abc']
+        ['sid' s+'inv_1']
+        ['intent' s+'']
+        ['expires' (en-time:arm (add t0 ~h1))]
+        ['status' s+'pending']
+        ['note' s+long-note]
+        ['extra' s+'ignored']
+    ==
+  =/  ok   (de-pushed-checkout:arm raw)
+  =/  bad  (de-pushed-checkout:arm (pairs:enjs:format ~[['nonce' s+''] ['status' s+'pending']]))
+  =/  bad-non-obj  (de-pushed-checkout:arm s+'not-an-object')
+  =/  bad-rail  (de-pushed-checkout:arm (pairs:enjs:format ~[['nonce' s+'n2'] ['status' s+'pending'] ['rail' s+(crip (reap 100 'r'))]]))
+  =/  merged=json
+    ?~  ok  ~
+    (merge-checkout-view:arm [%o ~] '~syx' nonce.u.ok row.u.ok 5 t0)
+  ::  out-of-order push: paid at rev 7, then stale pending at rev 5 must NOT overwrite paid
+  =/  paid-row=json
+    (pairs:enjs:format ~[['nonce' s+'n1'] ['status' s+'paid'] ['url' s+'']])
+  =/  after-paid=json  (merge-checkout-view:arm merged '~syx' 'n1' paid-row 7 t0)
+  =/  after-stale=json
+    ?~  ok  ~
+    (merge-checkout-view:arm after-paid '~syx' 'n1' row.u.ok 5 t0)
+  ::  a push for a different nonce at rev 6 still lands even when view rev is 7
+  =/  other-row=json
+    (pairs:enjs:format ~[['nonce' s+'n2'] ['status' s+'pending'] ['url' s+'https://btcpay.example/i/n2']])
+  =/  after-other=json  (merge-checkout-view:arm after-paid '~syx' 'n2' other-row 6 t0)
+  ::  push from a different vendor starts a fresh view instead of carrying old vendor rows
+  =/  other-vendor-push=json  (merge-checkout-view:arm after-paid '~nisfeb' 'n9' other-row 2 t0)
+  =/  stale-peek=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 4)]
+        ['checkouts' [%o ~]]
+    ==
+  =/  kept=json  (preserve-newer-checkouts:arm merged stale-peek)
+  =/  newer-peek=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 6)]
+        ['checkouts' [%o ~]]
+    ==
+  =/  replaced=json  (preserve-newer-checkouts:arm merged newer-peek)
+  ::  vendor switch: different vendor MUST NOT merge old vendor checkouts even when old rev > fresh rev
+  =/  diff-vendor-peek=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~nisfeb']
+        ['rev' (en-num:arm 2)]
+        ['checkouts' [%o ~]]
+    ==
+  =/  switched=json  (preserve-newer-checkouts:arm merged diff-vendor-peek)
+  ::  rev gap >= 100 (e.g. account reset on vendor) MUST NOT merge old checkouts
+  =/  old-high=json
+    ?~  ok  ~
+    (merge-checkout-view:arm [%o ~] '~syx' nonce.u.ok row.u.ok 150 t0)
+  =/  reset-peek=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 1)]
+        ['checkouts' [%o ~]]
+    ==
+  =/  reset-res=json  (preserve-newer-checkouts:arm old-high reset-peek)
+  ::  finding 1a: peeked paid row (rev 7) gets row_rev stamped, so a
+  ::  delayed rev 5 pending push cannot downgrade it back to pending
+  =/  peeked-paid=json
+    %-  stamp-checkout-revs:arm
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 7)]
+        ['checkouts' (pairs:enjs:format ~[['n1' paid-row]])]
+    ==
+  =/  after-delayed-push=json
+    ?~  ok  ~
+    (merge-checkout-view:arm peeked-paid '~syx' 'n1' row.u.ok 5 t0)
+  ::  finding 1b: peeked n1=pending at rev 4 + push for n2 at rev 6
+  ::  followed by in-flight peek at rev 5 with n1=paid keeps n1=paid AND n2
+  =/  peek4=json
+    %-  stamp-checkout-revs:arm
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 4)]
+        ['checkouts' (pairs:enjs:format ~[['n1' (pairs:enjs:format ~[['nonce' s+'n1'] ['status' s+'pending'] ['url' s+'https://pay/1']])]])]
+    ==
+  =/  old6=json  (merge-checkout-view:arm peek4 '~syx' 'n2' other-row 6 t0)
+  =/  peek5=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 5)]
+        ['checkouts' (pairs:enjs:format ~[['n1' paid-row]])]
+    ==
+  =/  merged56=json  (preserve-newer-checkouts:arm old6 peek5)
+  ::  trim-status-checkouts keeps pending and processing URLs, clears closed URLs
+  =/  checkouts=json
+    %-  pairs:enjs:format
+    :~  ['p1' (pairs:enjs:format ~[['status' s+'pending'] ['url' s+'https://pay/open']])]
+        ['p2' (pairs:enjs:format ~[['status' s+'processing'] ['url' s+'https://pay/proc']])]
+        ['d1' (pairs:enjs:format ~[['status' s+'paid'] ['url' s+'https://pay/old-long-url']])]
+    ==
+  =/  trimmed=json  (trim-status-checkouts:arm checkouts)
+  ::  fit-status-json trims ledger when jammed status exceeds 7200 bytes
+  ::  (each row must be distinct so jam does not deduplicate backrefs)
+  =/  rows20=(list json)
+    %+  turn  (gulf 1 20)
+    |=  i=@ud
+    =/  tag=tape  (a-co:co i)
+    =/  pad=tape  (reap 380 'x')
+    %-  pairs:enjs:format
+    :~  ['kind' s+'debit']
+        ['amount' (en-num:arm (mul i 1.000))]
+        ['model' s+(crip (weld "anthropic/claude-opus-5-5-model-" tag))]
+        ['ref' s+(crip (weld "ref-0123456789abcdef-" tag))]
+        ['note' s+(crip (weld pad tag))]
+    ==
+  =/  big-sj=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['ledger' a+rows20]
+        ['checkouts' [%o ~]]
+    ==
+  =/  fitted=json  (fit-status-json:arm big-sj)
+  ::  when multiple open checkouts have huge URLs, fit-status-json trims
+  ::  older open checkout URLs first while preserving ledger rows
+  =/  huge-checkouts=json
+    :-  %o
+    %-  malt
+    %+  turn  (gulf 1 4)
+    |=  i=@ud
+    =/  tag=tape  (a-co:co i)
+    =/  url-pad=tape  (weld "https://checkout.stripe.com/c/pay/" (reap 2.200 (add 'a' i)))
+    :-  (crip (weld "c" tag))
+    %-  pairs:enjs:format
+    :~  ['status' s+'pending']
+        ['expires' (en-time:arm (add t0 (mul ~h1 i)))]
+        ['url' s+(crip (weld url-pad tag))]
+    ==
+  =/  rows5=(list json)  (scag 5 rows20)
+  =/  big-co-sj=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['ledger' a+rows5]
+        ['checkouts' huge-checkouts]
+    ==
+  =/  fitted-co=json  (fit-status-json:arm big-co-sj)
+  ;:  weld
+    (expect !>(?=(^ ok)))
+    (expect !>(?=(~ bad)))
+    (expect !>(?=(~ bad-non-obj)))
+    (expect !>(?=(~ bad-rail)))
+    ::  extra keys are stripped and note > 500 bytes is clipped instead of rejected
+    (expect !>(?~(ok | !(has-key:arm row.u.ok 'extra'))))
+    (expect-eq !>(max-url:arm) !>(?~(ok 0 (met 3 (gs:arm row.u.ok 'note')))))
+    ::  merge-checkout-view stores row, rev, vendor, and fetched
+    (expect-eq !>('https://btcpay.example/i/abc') !>((gs:arm (gj:arm (gj:arm merged 'checkouts') 'n1') 'url')))
+    (expect-eq !>(5) !>((gn:arm merged 'rev')))
+    (expect-eq !>('~syx') !>((gs:arm merged 'vendor')))
+    ::  out-of-order push at lower row_rev does NOT downgrade paid to pending
+    (expect-eq !>('paid') !>((gs:arm (gj:arm (gj:arm after-stale 'checkouts') 'n1') 'status')))
+    (expect-eq !>(7) !>((gn:arm after-stale 'rev')))
+    ::  push for a different nonce still merges even when its rev < view rev
+    (expect-eq !>('https://btcpay.example/i/n2') !>((gs:arm (gj:arm (gj:arm after-other 'checkouts') 'n2') 'url')))
+    ::  push from a different vendor resets checkouts instead of merging
+    (expect !>(!(has-key:arm (gj:arm other-vendor-push 'checkouts') 'n1')))
+    (expect !>((has-key:arm (gj:arm other-vendor-push 'checkouts') 'n9')))
+    ::  stale in-flight peek (rev 4 < rev 5, same vendor) preserves pushed checkout
+    (expect-eq !>('https://btcpay.example/i/abc') !>((gs:arm (gj:arm (gj:arm kept 'checkouts') 'n1') 'url')))
+    (expect-eq !>(5) !>((gn:arm kept 'rev')))
+    ::  newer peek (rev 6 > rev 5) wins cleanly
+    (expect-eq !>(6) !>((gn:arm replaced 'rev')))
+    (expect !>(!(has-key:arm (gj:arm replaced 'checkouts') 'n1')))
+    ::  vendor switch does NOT carry old vendor checkouts or pin rev
+    (expect-eq !>(2) !>((gn:arm switched 'rev')))
+    (expect !>(!(has-key:arm (gj:arm switched 'checkouts') 'n1')))
+    ::  rev gap >= 100 does NOT carry old checkouts
+    (expect-eq !>(1) !>((gn:arm reset-res 'rev')))
+    (expect !>(!(has-key:arm (gj:arm reset-res 'checkouts') 'n1')))
+    ::  finding 1a: peeked paid row keeps paid despite delayed rev 5 pending push
+    (expect-eq !>('paid') !>((gs:arm (gj:arm (gj:arm after-delayed-push 'checkouts') 'n1') 'status')))
+    ::  finding 1b: rev 5 peek n1=paid beats rev 4 peeked n1=pending even after rev 6 push for n2
+    (expect-eq !>('paid') !>((gs:arm (gj:arm (gj:arm merged56 'checkouts') 'n1') 'status')))
+    (expect-eq !>('https://btcpay.example/i/n2') !>((gs:arm (gj:arm (gj:arm merged56 'checkouts') 'n2') 'url')))
+    ::  trim-status-checkouts keeps pending and processing URLs, clears closed URLs
+    (expect-eq !>('https://pay/open') !>((gs:arm (gj:arm trimmed 'p1') 'url')))
+    (expect-eq !>('https://pay/proc') !>((gs:arm (gj:arm trimmed 'p2') 'url')))
+    (expect-eq !>('') !>((gs:arm (gj:arm trimmed 'd1') 'url')))
+    ::  fit-status-json brings oversized status.json under 7200 bytes jammed
+    (expect !>((gth (met 3 (jam big-sj)) 7.200)))
+    (expect !>((lte (met 3 (jam fitted)) 7.200)))
+    (expect !>((lth (lent (ga:arm fitted 'ledger')) 20)))
+    ::  fit-status-json trims extra open checkout URLs while keeping ledger rows and newest open pay link
+    (expect !>((gth (met 3 (jam big-co-sj)) 7.200)))
+    (expect !>((lte (met 3 (jam fitted-co)) 7.200)))
+    (expect-eq !>(5) !>((lent (ga:arm fitted-co 'ledger'))))
+    (expect !>(!=('' (gs:arm (gj:arm (gj:arm fitted-co 'checkouts') 'c4') 'url'))))
+  ==
 --

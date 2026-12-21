@@ -266,6 +266,30 @@ is(cssSrc.indexOf('#f5f4f0') > 0 && cssSrc.indexOf('#5b46c4') > 0 && cssSrc.inde
 is(retSrc.indexOf('href="/apps/armillary"') < 0 && retSrc.indexOf('prefers-color-scheme') < 0,
   'return.html omits vendor-origin owner link and defaults to light like Grubbery');
 
+// inline checkout timer UI: no blank tab/redirect on click, renders inline in Armillary
+is(jsSrc.indexOf("window.open('', '_blank')") < 0 && jsSrc.indexOf('TAB_STYLE') < 0,
+  'armillary.js never opens a blank loading tab for checkout generation');
+is(widgetSrc.indexOf("window.open('', '_blank')") < 0 && widgetSrc.indexOf('openWindow') < 0,
+  'widget.js never opens a blank loading tab for checkout generation');
+is(cssSrc.indexOf('prefers-reduced-motion: reduce') > 0,
+  'armillary.css respects prefers-reduced-motion for checkout spinner');
+is(widgetSrc.indexOf('statusLive') > 0 && widgetSrc.indexOf("tone === 'ok' || tone === 'bad'") > 0,
+  'widget.js separates live announcements from 1s counter ticks and omits counter on terminal tones');
+is(jsSrc.indexOf('planButtons(plans, coBusy)') > 0 && jsSrc.indexOf('dEl.textContent !== nextMsg') > 0,
+  'armillary.js disables plan buttons during checkout generation and avoids live-region churn');
+var coWork = r.checkoutProgressBox({ rail: 'btcpay', amount: 5000000, phase: 'working', msg: 'Waiting for ~nisfeb', elapsed: 4 });
+is(coWork.indexOf('id="checkout-progress"') > 0 && coWork.indexOf('Generating $5.00 Bitcoin invoice') > 0 && coWork.indexOf('4 s') > 0 && coWork.indexOf('Waiting for ~nisfeb') > 0,
+  'inline checkout progress box shows rail, amount, step message, and ticking seconds');
+var coReady = r.checkoutProgressBox({ rail: 'btcpay', amount: 5000000, phase: 'ready', url: 'https://btcpay.example/i/1', elapsed: 2 });
+is(coReady.indexOf('is-ready') > 0 && coReady.indexOf('https://btcpay.example/i/1') > 0 && coReady.indexOf('Open invoice') > 0 && coReady.indexOf('Generated in 2 s') > 0,
+  'ready checkout progress box shows inline Open invoice button and elapsed time');
+var coXss = r.checkoutProgressBox({ rail: 'stripe', amount: 5000000, phase: 'ready', url: 'javascript:alert(1)', elapsed: 1 });
+is(coXss.indexOf('javascript:') < 0, 'inline checkout box refuses non-http checkout URLs');
+var coErr = r.checkoutProgressBox({ rail: 'stripe', amount: 5000000, phase: 'error', error: 'below minimum', elapsed: 3 });
+is(coErr.indexOf('is-bad') > 0 && coErr.indexOf('below minimum') > 0 && coErr.indexOf('data-dismiss-checkout="1"') > 0,
+  'error checkout progress box shows inline refusal with Dismiss button');
+is(r.checkoutProgressBox(null) === '', 'null checkout state renders nothing');
+
 // decisions-only provider UI: provider table, form, lease filter, tier picker, and catalog
 var decProv = { id: 'clef', name: 'Clef-2', kind: 'decisions', base_url: 'https://litellm.lan/decision/v1', api_key: '', model: 'clef-2' };
 var orProv = { id: 'open', name: 'OpenRouter', kind: 'openrouter', base_url: 'https://openrouter.ai/api/v1', api_key: '••••1234' };
