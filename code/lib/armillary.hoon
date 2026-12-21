@@ -4226,6 +4226,7 @@
   $:  paused=?
       pause-reason=@t
       consecutive-failures=@ud
+      refusal-seq=@ud
       last-topup-at=(unit @da)
       last-replenish-at=(unit @da)
       next-replenish-at=(unit @da)
@@ -4241,7 +4242,7 @@
   ==
 ++  empty-auto-billing-state
   ^-  auto-billing-state
-  [| '' 0 ~ ~ ~ '' %none 0 ~ '' '' ~ '' ~]
+  [| '' 0 0 ~ ~ ~ '' %none 0 ~ '' '' ~ '' ~]
 +$  auto-decision
   $%  [%none reason=@t]
       [%stale-pending reason=@t]
@@ -4455,6 +4456,7 @@
   :*  (gb jon 'paused')
       (clip-cord (gs jon 'pause_reason') max-url)
       (gn jon 'consecutive_failures')
+      (gn jon 'refusal_seq')
       (gt jon 'last_topup_at')
       (gt jon 'last_replenish_at')
       (gt jon 'next_replenish_at')
@@ -4475,6 +4477,7 @@
   :~  ['paused' b+paused.s]
       ['pause_reason' s+pause-reason.s]
       ['consecutive_failures' (en-num consecutive-failures.s)]
+      ['refusal_seq' (en-num refusal-seq.s)]
       ['last_topup_at' (en-maybe-time last-topup-at.s)]
       ['last_replenish_at' (en-maybe-time last-replenish-at.s)]
       ['next_replenish_at' (en-maybe-time next-replenish-at.s)]
@@ -4727,7 +4730,7 @@
     ?:  ?=(%| -.cap)
       `[%none p.cap]
     =/  slot=@ud  (unix-secs u.due)
-    =/  idem=@t   (auto-idem-key %replenish slot consecutive-failures.st vendor p.cand)
+    =/  idem=@t   (auto-idem-key %replenish slot refusal-seq.st vendor p.cand)
     `[%charge %replenish p.cand idem 'scheduled replenishment due']
   ?^  rep-out  u.rep-out
   ::  2. Evaluate threshold-based automatic credit top-up
@@ -4750,7 +4753,7 @@
   ?:  ?=(%| -.cap)
     [%none p.cap]
   =/  bucket=@ud  (div (unix-secs now) (mul 60 cooldown-minutes.topup.cfg))
-  =/  idem=@t     (auto-idem-key %auto-topup bucket consecutive-failures.st vendor amt)
+  =/  idem=@t     (auto-idem-key %auto-topup bucket refusal-seq.st vendor amt)
   [%charge %auto-topup amt idem 'balance below auto top-up threshold']
 ::  +apply-auto-billing-config: update schedule state when config is
 ::  saved. Initializes next-replenish-at when replenishment turns on
@@ -4785,8 +4788,9 @@
   :*  paused.st
       pause-reason.st
       consecutive-failures.st
-      last-topup-at.st
-      last-replenish-at.st
+      refusal-seq.st
+      ?:(?=(%auto-topup kind) `now last-topup-at.st)
+      ?:(?=(%replenish kind) `now last-replenish-at.st)
       next-replenish-at.st
       idem
       kind
@@ -4804,6 +4808,7 @@
   :*  paused.st
       pause-reason.st
       consecutive-failures.st
+      refusal-seq.st
       last-topup-at.st
       last-replenish-at.st
       `next-at
@@ -4823,6 +4828,7 @@
   :*  &
       (clip-cord reason max-url)
       consecutive-failures.st
+      refusal-seq.st
       last-topup-at.st
       last-replenish-at.st
       next-replenish-at.st
@@ -4842,6 +4848,7 @@
   :*  |
       ''
       0
+      refusal-seq.st
       last-topup-at.st
       last-replenish-at.st
       next-replenish-at.st
@@ -4880,6 +4887,7 @@
     :*  paused.st
         pause-reason.st
         0
+        refusal-seq.st
         ?:(?=(%auto-topup kind) `now last-topup-at.st)
         ?:(?=(%replenish kind) `now last-replenish-at.st)
         ?:(?=(%replenish kind) `(add now span) next-replenish-at.st)
@@ -4900,6 +4908,7 @@
     :*  &
         'last automated charge is still pending; verify your balance and resume'
         consecutive-failures.st
+        refusal-seq.st
         ?:(?=(%auto-topup kind) `now last-topup-at.st)
         ?:(?=(%replenish kind) `now last-replenish-at.st)
         next-replenish-at.st
@@ -4920,6 +4929,7 @@
     :*  &
         'card requires 3DS confirmation; complete authentication and resume'
         consecutive-failures.st
+        refusal-seq.st
         ?:(?=(%auto-topup kind) `now last-topup-at.st)
         ?:(?=(%replenish kind) `now last-replenish-at.st)
         next-replenish-at.st
@@ -4940,6 +4950,7 @@
     :*  &
         (clip-cord ?:(=('' msg.out) 'no saved card on file' msg.out) max-url)
         +(consecutive-failures.st)
+        +(refusal-seq.st)
         last-topup-at.st
         last-replenish-at.st
         next-replenish-at.st
@@ -4961,6 +4972,7 @@
       :*  &
           'last automated charge had an ambiguous outcome; verify your balance before resuming'
           consecutive-failures.st
+          refusal-seq.st
           ?:(?=(%auto-topup kind) `now last-topup-at.st)
           ?:(?=(%replenish kind) `now last-replenish-at.st)
           next-replenish-at.st
@@ -4989,6 +5001,7 @@
     :*  ?:(trip & paused.st)
         ?:(trip (clip-cord ?:(=('' msg.out) 'automated billing paused after repeated failures' msg.out) max-url) pause-reason.st)
         fails
+        +(refusal-seq.st)
         last-topup-at.st
         last-replenish-at.st
         next-replenish-at.st

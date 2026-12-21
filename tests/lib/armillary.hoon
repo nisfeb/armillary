@@ -2260,11 +2260,13 @@
   =/  d-tt-clamp  (eval-auto-billing:arm cfg-topto st-sched '~nisfeb' | vw-neg hb | t30)
   =/  st-late=auto-billing-state:arm
     (apply-auto-billing-result:arm cfg-rep st-sched %replenish 20.000.000 'rep90' '~nisfeb' [%paid 'ch_90' 20.000.000] t90)
-  ::  after a 402 decline, retry after backoff uses a distinct idempotency key
+  ::  after a 402 decline + owner resume, refusal-seq survives resume so retry uses a fresh key
   =/  st-rep-dec=auto-billing-state:arm
     (apply-auto-billing-result:arm cfg-rep st-sched %replenish 20.000.000 'rep1' '~nisfeb' [%refused 402 'declined' |] t30)
+  =/  st-rep-res=auto-billing-state:arm
+    (apply-auto-billing-resume:arm st-rep-dec)
   =/  vw-30b=json   (jo '{"balance":5000000,"fetched":"2027-01-20T14:00:00Z","vendor":"~nisfeb","closed":false}')
-  =/  d-rep-ret  (eval-auto-billing:arm cfg-rep st-rep-dec '~nisfeb' | vw-30b hb | (add t30 ~h2))
+  =/  d-rep-ret  (eval-auto-billing:arm cfg-rep st-rep-res '~nisfeb' | vw-30b hb | (add t30 ~h2))
   =/  k-due=@t    ?:(?=(%charge -.d-due) `@t`kind.d-due '')
   =/  k-ov=@t     ?:(?=(%charge -.d-overage) `@t`kind.d-overage '')
   =/  id-rep1=@t  ?:(?=(%charge -.d-due) idem.d-due '')
@@ -2316,10 +2318,12 @@
   =/  st-429   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k429' '~nisfeb' p-429 t0)
   ::  401 permanent refusal pauses immediately
   =/  st-401   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k401' '~nisfeb' [%refused 401 'bad tok' |] t0)
-  ::  crashed in-flight begin (>5m old) triggers %stale-pending so tick auto-pauses
+  ::  crashed in-flight begin (>5m old) triggers %stale-pending and stamps last-topup-at
   =/  st-beg   (apply-auto-billing-begin:arm st0 %auto-topup 10.000.000 'kbeg' '~nisfeb' t0)
+  =/  st-beg-res  (apply-auto-billing-resume:arm st-beg)
   =/  d-inflt  (eval-auto-billing:arm cfg-top st-beg '~nisfeb' | fresh-low hb | (add t0 ~m2))
   =/  d-stlp   (eval-auto-billing:arm cfg-top st-beg '~nisfeb' | fresh-low hb | (add t0 ~m6))
+  =/  d-beg-pre  (eval-auto-billing:arm cfg-top st-beg-res '~nisfeb' | (jo '{"balance":1500000,"fetched":"2026-12-21T12:00:00Z","vendor":"~nisfeb","closed":false}') hb | (add t0 ~m10))
   %-  zing
   :~  (expect !>(paused.st-pend))
       (expect-eq !>('kp') !>(pending-idem.st-pend))
@@ -2344,5 +2348,7 @@
       (expect !>(?=(%none -.d-res-cd)))
       (expect !>(?=(%none -.d-inflt)))
       (expect !>(?=(%stale-pending -.d-stlp)))
+      (expect-eq !>(`t0) !>(last-topup-at.st-beg))
+      (expect !>(?=(%none -.d-beg-pre)))
   ==
 --
