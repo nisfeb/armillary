@@ -269,8 +269,14 @@ is(retSrc.indexOf('href="/apps/armillary"') < 0 && retSrc.indexOf('prefers-color
 // inline checkout timer UI: no blank tab/redirect on click, renders inline in Armillary
 is(jsSrc.indexOf("window.open('', '_blank')") < 0 && jsSrc.indexOf('TAB_STYLE') < 0,
   'armillary.js never opens a blank loading tab for checkout generation');
-is(widgetSrc.indexOf("window.open('', '_blank')") < 0,
+is(widgetSrc.indexOf("window.open('', '_blank')") < 0 && widgetSrc.indexOf('openWindow') < 0,
   'widget.js never opens a blank loading tab for checkout generation');
+is(cssSrc.indexOf('prefers-reduced-motion: reduce') > 0,
+  'armillary.css respects prefers-reduced-motion for checkout spinner');
+is(widgetSrc.indexOf('statusLive') > 0 && widgetSrc.indexOf("tone === 'ok' || tone === 'bad'") > 0,
+  'widget.js separates live announcements from 1s counter ticks and omits counter on terminal tones');
+is(jsSrc.indexOf('planButtons(plans, coBusy)') > 0 && jsSrc.indexOf('dEl.textContent !== nextMsg') > 0,
+  'armillary.js disables plan buttons during checkout generation and avoids live-region churn');
 var coWork = r.checkoutProgressBox({ rail: 'btcpay', amount: 5000000, phase: 'working', msg: 'Waiting for ~nisfeb', elapsed: 4 });
 is(coWork.indexOf('id="checkout-progress"') > 0 && coWork.indexOf('Generating $5.00 Bitcoin invoice') > 0 && coWork.indexOf('4 s') > 0 && coWork.indexOf('Waiting for ~nisfeb') > 0,
   'inline checkout progress box shows rail, amount, step message, and ticking seconds');

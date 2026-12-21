@@ -1002,14 +1002,15 @@
   }
   // the plans the vendor sells, as buttons. A top-up plan credits what
   // it costs; a subscription says how often it charges.
-  function planButtons(plans) {
+  function planButtons(plans, dis) {
     if (!plans || !plans.length) return '';
+    var d = dis ? ' disabled' : '';
     return '<div class="field wide"><label>Plans</label><div>' +
       plans.map(function (p) {
         var how = p.kind === 'subscription'
           ? ' per ' + esc(p.interval || 'month')
           : ' for $' + esc(dollars(p.credit)) + ' of credit';
-        return '<button data-buy="' + esc(p.id) + '">' + esc(p.name) +
+        return '<button data-buy="' + esc(p.id) + '"' + d + '>' + esc(p.name) +
           ' &middot; $' + esc(dollars(p.price)) + how + '</button> ';
       }).join('') + '</div></div>';
   }
@@ -1292,7 +1293,7 @@
       }).join('') +
       '</div>' +
       '<div class="inline">' +
-      planButtons(plans) +
+      planButtons(plans, coBusy) +
       '<div class="field"><label for="t-amount">Top up, dollars</label><input id="t-amount" value="" placeholder="5.00" inputmode="decimal"></div>' +
       '<div class="field"><label>Rail</label>' +
       '<span class="rails">' +
@@ -1586,7 +1587,8 @@
       var tEl = document.getElementById('checkout-progress-timer');
       var dEl = document.getElementById('checkout-progress-detail');
       if (tEl) tEl.textContent = Math.max(0, Math.round(activeCheckout.elapsed || 0)) + ' s';
-      if (dEl) dEl.textContent = activeCheckout.msg || '';
+      var nextMsg = activeCheckout.msg || '';
+      if (dEl && dEl.textContent !== nextMsg) dEl.textContent = nextMsg;
       return;
     }
     var html = checkoutProgressBox(activeCheckout);
@@ -1671,6 +1673,7 @@
     post('/checkout', body).then(function (r) {
       if (finished) return;
       if (activeCheckout && activeCheckout.id === seq) activeCheckout.nonce = r.nonce;
+      var pollErrs = 0;
       function poll() {
         if (finished || polling) return;
         polling = true;
@@ -1678,10 +1681,12 @@
         var nudge = (polls === 5 || polls === 12 || polls === 25 || polls === 45) ? '?nudge=1' : '';
         api('/checkout/' + seg(r.nonce) + nudge).then(function (p) {
           polling = false;
+          pollErrs = 0;
           if (finished) return;
           p.nonce = r.nonce;
           if (p.phase === 'answered') return land(p);
           if (Date.now() - t0 > 90000) {
+            watch(r.nonce);
             return fail('No answer from ' + who + ' in 90 s. Your ship keeps asking; the ' + noun + ' will appear under Checkouts with an Open link.');
           }
           if (activeCheckout && activeCheckout.id === seq) {
@@ -1694,7 +1699,14 @@
           pollTimer = setTimeout(poll, 1000);
         }).catch(function (e) {
           polling = false;
-          fail((e && e.message) || 'Checkout failed.');
+          if (finished) return;
+          pollErrs++;
+          if (pollErrs <= 3 && Date.now() - t0 <= 90000) {
+            pollTimer = setTimeout(poll, 1500);
+            return;
+          }
+          watch(r.nonce);
+          fail((e && e.message) || 'Checkout failed; check Checkouts below before retrying.');
         });
       }
       wakeCheckoutPoll = function () {
@@ -1756,20 +1768,22 @@
       api('/account?fresh=1').then(function (d) {
         if (d && d.balance !== undefined) noteBalance(d.balance);
         checking = 0; last = Date.now(); waiting = '';
-        var w = watched(), rows = d.checkouts || {}, said = '', cls = '';
+        var w = watched(), rows = d.checkouts || {}, said = '', cls = '', clearedBox = false;
         Object.keys(w).forEach(function (n) {
           var r = rows[n] || {}, age = Date.now() - w[n], amt = '$' + dollars(r.amount);
-          if (r.status === 'paid') { said = 'Payment received: ' + amt + ' added.'; cls = 'pos'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) activeCheckout = null; }
-          else if (r.status === 'failed') { said = 'The ' + amt + ' payment did not go through.'; cls = 'neg'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) activeCheckout = null; }
-          else if (r.status === 'expired') { said = 'The ' + amt + ' checkout expired before it was paid.'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) activeCheckout = null; }
-          else if (r.status === 'cancelled' || r.status === 'refused') { delete w[n]; if (activeCheckout && activeCheckout.nonce === n) activeCheckout = null; }
+          if (r.status === 'paid') { said = 'Payment received: ' + amt + ' added.'; cls = 'pos'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'failed') { said = 'The ' + amt + ' payment did not go through.'; cls = 'neg'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'expired') { said = 'The ' + amt + ' checkout expired before it was paid.'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'cancelled' || r.status === 'refused') { delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
           else if (r.status === 'processing') {
             if (age > 2 * 3600000) delete w[n];
             else waiting = 'Bitcoin payment of ' + amt + ' seen; waiting for confirmations, usually ten to twenty minutes.';
           } else if (age > 15 * 60000) {
             said = 'Stopped watching the ' + amt + ' checkout after fifteen minutes. Refresh reads the balance again.'; delete w[n];
+            if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; }
           } else if (!waiting) waiting = 'Waiting for your ' + amt + ' payment. It shows here as soon as ' + (myVendor || 'the vendor') + ' has it.';
         });
+        if (clearedBox) syncCheckoutBox(false);
         setWatched(w);
         // the fresh read stored the new balance; a redraw shows it, unless
         // the person is typing into the page

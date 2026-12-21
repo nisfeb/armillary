@@ -545,6 +545,9 @@ button.preset-btn.armed {
 @keyframes arm-spin {
   to { transform: rotate(360deg); }
 }
+@media (prefers-reduced-motion: reduce) {
+  .checkout-spinner { animation: none; }
+}
 .checkout-progress-copy { min-width: 0; }
 .checkout-progress-title {
   font-size: 13.5px;

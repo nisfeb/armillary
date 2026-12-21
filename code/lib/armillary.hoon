@@ -3811,6 +3811,10 @@
   ?.  ?=([%o *] jon)  ~
   =/  nonce=@t  (gs jon 'nonce')
   ?:  |(=('' nonce) (gth (met 3 nonce) max-id))  ~
+  =/  rail=@t  (gs jon 'rail')
+  ?:  (gth (met 3 rail) max-id)  ~
+  =/  plan=@t  (gs jon 'plan')
+  ?:  (gth (met 3 plan) max-name)  ~
   =/  status=@t  (gs jon 'status')
   ?:  |(=('' status) (gth (met 3 status) max-id))  ~
   =/  url=@t  (gs jon 'url')
@@ -3819,43 +3823,61 @@
   ?:  (gth (met 3 sid) max-name)  ~
   =/  intent=@t  (gs jon 'intent')
   ?:  (gth (met 3 intent) max-name)  ~
-  =/  note=@t  (gs jon 'note')
-  ?:  (gth (met 3 note) max-url)  ~
+  =/  expires=@t  (gs jon 'expires')
+  ?:  (gth (met 3 expires) max-name)  ~
+  =/  note=@t  (clip-cord (gs jon 'note') max-url)
   =/  row=json
     %-  pairs:enjs:format
     :~  ['nonce' s+nonce]
-        ['rail' s+(gs jon 'rail')]
-        ['plan' s+(gs jon 'plan')]
+        ['rail' s+rail]
+        ['plan' s+plan]
         ['amount' (en-num (gn jon 'amount'))]
         ['url' s+url]
         ['sid' s+sid]
         ['intent' s+intent]
-        ['expires' s+(gs jon 'expires')]
+        ['expires' s+expires]
         ['status' s+status]
         ['note' s+note]
     ==
   `[nonce row]
 ::  +merge-checkout-view: merge one pushed checkout row into the stored
-::  view, bumping rev when newer and stamping fetched
+::  view, scoping by vendor, rejecting older out-of-order pushes for the
+::  same nonce via per-row row_rev, bumping view rev, and stamping fetched
 ::
 ++  merge-checkout-view
-  |=  [view=json nonce=@t row=json rev=@ud now=@da]
+  |=  [view=json vendor=@t nonce=@t row=json rev=@ud now=@da]
   ^-  json
-  =/  vm=(map @t json)  ?:(?=([%o *] view) p.view ~)
-  =/  cj=json  (gj view 'checkouts')
+  =/  ov=@t  (gs view 'vendor')
+  =/  same-v=?  |(=('' ov) =('' vendor) =(ov vendor))
+  =/  base=json  ?:(same-v view [%o ~])
+  =/  vm=(map @t json)  ?:(?=([%o *] base) p.base ~)
+  =/  cj=json  (gj base 'checkouts')
   =/  cm=(map @t json)  ?:(?=([%o *] cj) p.cj ~)
-  =/  cur-rev=@ud  (gn view 'rev')
+  =/  cur-rev=@ud  (gn base 'rev')
   =/  next-rev=@ud  ?:((gth rev cur-rev) rev cur-rev)
-  =.  vm  (~(put by vm) 'checkouts' [%o (~(put by cm) nonce row)])
+  =/  prev=(unit json)  (~(get by cm) nonce)
+  =/  prev-rev=@ud  ?~(prev 0 (gn u.prev 'row_rev'))
+  =/  stamped=json
+    ?.  &(?=([%o *] row) (gth rev 0))  row
+    [%o (~(put by p.row) 'row_rev' (en-num rev))]
+  =/  next-cm=(map @t json)
+    ?:  &(!=(0 prev-rev) (lth rev prev-rev))  cm
+    (~(put by cm) nonce stamped)
+  =.  vm  (~(put by vm) 'checkouts' [%o next-cm])
+  =?  vm  !=('' vendor)  (~(put by vm) 'vendor' s+vendor)
   =?  vm  (gth next-rev 0)  (~(put by vm) 'rev' (en-num next-rev))
   [%o (~(put by vm) 'fetched' (en-time now))]
 ::  +preserve-newer-checkouts: keep pushed checkouts from .old when an
-::  in-flight peek returned an older revision of the same account
+::  in-flight peek returned an older revision of the same vendor and
+::  account, comparing per-row revisions so newer rows always win
 ::
 ++  preserve-newer-checkouts
   |=  [old=json fresh=json]
   ^-  json
   ?.  &(?=([%o *] old) ?=([%o *] fresh))  fresh
+  =/  ov=@t  (gs old 'vendor')
+  =/  fv=@t  (gs fresh 'vendor')
+  ?:  &(!=('' ov) !=('' fv) !=(ov fv))  fresh
   =/  os=@t  (gs old 'ship')
   =/  fs=@t  (gs fresh 'ship')
   ?.  |(=('' os) =(os fs))  fresh
@@ -3866,7 +3888,15 @@
   ?.  ?=([%o *] oc)  fresh
   =/  fc=json  (gj fresh 'checkouts')
   =/  fcm=(map @t json)  ?:(?=([%o *] fc) p.fc ~)
-  =/  merged=(map @t json)  (~(uni by fcm) p.oc)
+  =/  merged=(map @t json)
+    %+  roll  ~(tap by p.oc)
+    |=  [[k=@t orow=json] acc=_fcm]
+    =/  frow=(unit json)  (~(get by acc) k)
+    ?~  frow  (~(put by acc) k orow)
+    =/  orr=@ud  =/(r=@ud (gn orow 'row_rev') ?:((gth r 0) r or))
+    =/  frr=@ud  =/(r=@ud (gn u.frow 'row_rev') ?:((gth r 0) r fr))
+    ?:  (gte orr frr)  (~(put by acc) k orow)
+    acc
   :-  %o
   %-  ~(gas by p.fresh)
   :~  ['checkouts' [%o merged]]
@@ -3888,19 +3918,79 @@
   =/  st=@t  (gs row 'status')
   ?:  |(=('pending' st) =('processing' st))  row
   [%o (~(put by p.row) 'url' s+'')]
+::  +cap-checkout-urls: keep URLs on at most .keep newest open checkout
+::  rows (by expires), stripping URLs on all other rows so oversized
+::  open Stripe sessions do not crowd out the status ledger
+::
+++  cap-checkout-urls
+  |=  [cj=json keep=@ud]
+  ^-  json
+  ?.  ?=([%o *] cj)  cj
+  =/  open=(list [k=@t exp=@t])
+    %+  murn  ~(tap by p.cj)
+    |=  [k=@t row=json]
+    ^-  (unit [@t @t])
+    ?.  ?=([%o *] row)  ~
+    =/  st=@t  (gs row 'status')
+    ?.  |(=('pending' st) =('processing' st))  ~
+    `[k (gs row 'expires')]
+  ::  sort newest expires descending (ISO-8601 lexicographic order)
+  =/  sorted=(list [k=@t exp=@t])
+    %+  sort  open
+    |=  [a=[k=@t exp=@t] b=[k=@t exp=@t]]
+    (gth (cmp-cord exp.a exp.b) 1)
+  =/  kept=(set @t)
+    (silt (turn (scag keep sorted) |=([k=@t exp=@t] k)))
+  :-  %o
+  %-  ~(urn by p.cj)
+  |=  [k=@t row=json]
+  ^-  json
+  ?.  ?=([%o *] row)  row
+  ?:  (~(has in kept) k)  row
+  [%o (~(put by p.row) 'url' s+'')]
+::  +cmp-cord: lexicographic byte comparison on UTF-8 cords (0 lt, 1 eq, 2 gt)
+::
+++  cmp-cord
+  |=  [a=@t b=@t]
+  ^-  @ud
+  =/  ta=tape  (trip a)
+  =/  tb=tape  (trip b)
+  |-
+  ?~  ta  ?~(tb 1 0)
+  ?~  tb  2
+  ?:  =(i.ta i.tb)  $(ta t.ta, tb t.tb)
+  ?:((lth i.ta i.tb) 0 2)
 ::  +fit-status-json: keep status.json safely below grubbery's 8192-byte
-::  inline peek limit so remote reads stay single-RTT. When large,
-::  shrinks the status ledger list (history.json still carries all 50).
+::  inline peek limit so remote reads stay single-RTT. Trims extra open
+::  checkout URLs before shrinking the status ledger (history.json still
+::  carries all 50 rows).
 ::
 ++  fit-status-json
   |=  sj=json
   ^-  json
   ?.  ?=([%o *] sj)  sj
   ?:  (lte (met 3 (jam sj)) 7.200)  sj
+  =/  cj=json  (gj sj 'checkouts')
   =/  rows=(list json)  (ga sj 'ledger')
-  =/  s10=json  [%o (~(put by p.sj) 'ledger' a+(scag 10 rows))]
-  ?:  (lte (met 3 (jam s10)) 7.200)  s10
-  =/  s5=json  [%o (~(put by p.sj) 'ledger' a+(scag 5 rows))]
-  ?:  (lte (met 3 (jam s5)) 7.200)  s5
-  [%o (~(put by p.sj) 'ledger' a+~)]
+  =/  try
+    |=  [led=@ud keep=@ud]
+    ^-  json
+    :-  %o
+    %-  ~(gas by p.sj)
+    :~  ['ledger' a+(scag led rows)]
+        ['checkouts' (cap-checkout-urls cj keep)]
+    ==
+  =/  c1=json  (try 20 2)
+  ?:  (lte (met 3 (jam c1)) 7.200)  c1
+  =/  c2=json  (try 10 2)
+  ?:  (lte (met 3 (jam c2)) 7.200)  c2
+  =/  c3=json  (try 5 2)
+  ?:  (lte (met 3 (jam c3)) 7.200)  c3
+  =/  c4=json  (try 5 1)
+  ?:  (lte (met 3 (jam c4)) 7.200)  c4
+  =/  c5=json  (try 5 0)
+  ?:  (lte (met 3 (jam c5)) 7.200)  c5
+  =/  c6=json  (try 0 1)
+  ?:  (lte (met 3 (jam c6)) 7.200)  c6
+  (try 0 0)
 --
