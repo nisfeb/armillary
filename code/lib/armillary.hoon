@@ -2628,8 +2628,10 @@
     (crip ['~' low])
   (slaw %p canon)
 ::  +resolve-vendor: effective vendor ship from /vendor.json. Defaults
-::  to ~nisfeb unless explicitly overridden (either to an alternative @p
-::  or explicitly cleared with {"ship": "", "overridden": true}).
+::  to ~nisfeb on fresh installs (missing/empty doc or overridden=false).
+::  Preserves legacy {"ship": ""} documents that predate the overridden
+::  field so upgrading vendor-only/unconfigured ships are not silently
+::  enrolled, and respects explicit overrides and explicit clears.
 ::
 ++  resolve-vendor
   |=  vj=json
@@ -2640,7 +2642,9 @@
     =/  parsed=(unit @p)  (parse-ship raw)
     ?^  parsed  parsed
     ?:((gb vj 'overridden') ~ `default-vendor)
-  ?:  (gb vj 'overridden')  ~
+  ?:  (has-key vj 'overridden')
+    ?:((gb vj 'overridden') ~ `default-vendor)
+  ?:  (has-key vj 'ship')  ~
   `default-vendor
 ::  +resolve-vendor-cord: effective vendor as a canonical @p cord, or ''.
 ::
@@ -3895,6 +3899,8 @@
     [%fallback ?:(=('' msg) 'no saved card on file' msg)]
   ?:  =(402 status)
     [%refused 402 ?:(=('' msg) 'card was declined' msg) |]
+  ?:  =(429 status)
+    [%refused 429 ?:(=('' msg) 'host billing rate limited the request' msg) |]
   ?:  =(400 status)
     [%refused 400 ?:(=('' msg) 'invalid top-up request' msg) |]
   ?:  |(=(401 status) =(403 status))
@@ -4238,6 +4244,7 @@
   [| '' 0 ~ ~ ~ '' %none 0 ~ '' '' ~ '' ~]
 +$  auto-decision
   $%  [%none reason=@t]
+      [%stale-pending reason=@t]
       [%skip-replenish reason=@t next-at=@da]
       [%charge kind=auto-charge-kind amount=@ud idem=@t reason=@t]
   ==
@@ -4498,6 +4505,8 @@
   ?-    -.d
       %none
     (pairs:enjs:format ~[['action' s+'none'] ['reason' s+reason.d]])
+      %stale-pending
+    (pairs:enjs:format ~[['action' s+'stale-pending'] ['reason' s+reason.d]])
       %skip-replenish
     %-  pairs:enjs:format
     :~  ['action' s+'skip-replenish']
@@ -4562,11 +4571,12 @@
   ==
 ::  +auto-idem-key: deterministic idempotency key for an automated
 ::  charge, strictly id-ok (letters, digits, _ and -, <= 64 bytes).
-::  Uses mug of vendor plus slot and amount cents so retries or crashes
-::  in the same window reuse the exact same key.
+::  Uses slot, attempt discriminator (for retry after definite decline),
+::  mug of vendor, and amount cents so retries of one attempt reuse the
+::  exact key while post-decline retries do not replay a cached decline.
 ::
 ++  auto-idem-key
-  |=  [kind=auto-charge-kind slot=@ud vendor=@t amount=@ud]
+  |=  [kind=auto-charge-kind slot=@ud attempt=@ud vendor=@t amount=@ud]
   ^-  @t
   =/  vh=@ud  (mug vendor)
   =/  cents=@ud  (div amount 10.000)
@@ -4576,10 +4586,32 @@
     pre
     (a-co:co slot)
     "_"
+    (a-co:co attempt)
+    "_"
     (a-co:co (mod vh 1.000.000))
     "_"
     (a-co:co cents)
   ==
+::  +last-charge-attempt-at: newest timestamp of any automated charge
+::  that may have moved money (last-topup-at, last-replenish-at,
+::  pending-at, or non-refused history entry), used to require a fresh
+::  vendor balance read before charging again.
+::
+++  last-charge-attempt-at
+  |=  st=auto-billing-state
+  ^-  (unit @da)
+  =/  pick
+    |=  [a=(unit @da) b=(unit @da)]
+    ^-  (unit @da)
+    ?~  a  b
+    ?~  b  a
+    ?:((gth u.a u.b) a b)
+  =/  best=(unit @da)
+    (pick last-topup-at.st (pick last-replenish-at.st pending-at.st))
+  %+  roll  history.st
+  |=  [e=auto-charge-entry acc=_best]
+  ?:  ?=(%refused status.e)  acc
+  (pick acc `at.e)
 ::  +check-auto-caps: enforce owner caps and hard system ceilings on a
 ::  candidate automated charge amount.
 ::
@@ -4631,6 +4663,8 @@
   ?:  paused.st
     [%none ?:(=('' pause-reason.st) 'automated billing is paused' pause-reason.st)]
   ?:  !=('' pending-idem.st)
+    ?:  &(?=(^ pending-at.st) (gth now (add u.pending-at.st ~m5)))
+      [%stale-pending 'previous automated charge did not finish; verify your balance and resume']
     [%none 'pending automated charge awaits confirmation']
   ?:  =('' vendor)
     [%none 'vendor: not set']
@@ -4650,6 +4684,9 @@
     [%none 'account is closed']
   ?:  &((gth now u.fetched) (gth (sub now u.fetched) auto-view-max-age))
     [%none 'cached balance is stale; waiting for fresh vendor read']
+  =/  last-chg=(unit @da)  (last-charge-attempt-at st)
+  ?:  &(?=(^ last-chg) (lte u.fetched u.last-chg))
+    [%none 'waiting for a balance read after the last charge']
   =/  tot  (auto-window-totals history.st now)
   ::  enforce failure retry backoff (at least max(cooldown, 60m))
   =/  backoff=@dr  (mul ~m1 (max 60 cooldown-minutes.topup.cfg))
@@ -4689,8 +4726,8 @@
     =/  cap  (check-auto-caps caps.cfg p.cand day-cnt.tot day-spent.tot mon-cnt.tot mon-spent.tot)
     ?:  ?=(%| -.cap)
       `[%none p.cap]
-    =/  slot=@ud  (div (unix-secs u.due) 3.600)
-    =/  idem=@t   (auto-idem-key %replenish slot vendor p.cand)
+    =/  slot=@ud  (unix-secs u.due)
+    =/  idem=@t   (auto-idem-key %replenish slot consecutive-failures.st vendor p.cand)
     `[%charge %replenish p.cand idem 'scheduled replenishment due']
   ?^  rep-out  u.rep-out
   ::  2. Evaluate threshold-based automatic credit top-up
@@ -4713,7 +4750,7 @@
   ?:  ?=(%| -.cap)
     [%none p.cap]
   =/  bucket=@ud  (div (unix-secs now) (mul 60 cooldown-minutes.topup.cfg))
-  =/  idem=@t     (auto-idem-key %auto-topup bucket vendor amt)
+  =/  idem=@t     (auto-idem-key %auto-topup bucket consecutive-failures.st vendor amt)
   [%charge %auto-topup amt idem 'balance below auto top-up threshold']
 ::  +apply-auto-billing-config: update schedule state when config is
 ::  saved. Initializes next-replenish-at when replenishment turns on
@@ -4863,8 +4900,8 @@
     :*  &
         'last automated charge is still pending; verify your balance and resume'
         consecutive-failures.st
-        last-topup-at.st
-        last-replenish-at.st
+        ?:(?=(%auto-topup kind) `now last-topup-at.st)
+        ?:(?=(%replenish kind) `now last-replenish-at.st)
         next-replenish-at.st
         idem
         kind
@@ -4883,8 +4920,8 @@
     :*  &
         'card requires 3DS confirmation; complete authentication and resume'
         consecutive-failures.st
-        last-topup-at.st
-        last-replenish-at.st
+        ?:(?=(%auto-topup kind) `now last-topup-at.st)
+        ?:(?=(%replenish kind) `now last-replenish-at.st)
         next-replenish-at.st
         idem
         kind
@@ -4924,8 +4961,8 @@
       :*  &
           'last automated charge had an ambiguous outcome; verify your balance before resuming'
           consecutive-failures.st
-          last-topup-at.st
-          last-replenish-at.st
+          ?:(?=(%auto-topup kind) `now last-topup-at.st)
+          ?:(?=(%replenish kind) `now last-replenish-at.st)
           next-replenish-at.st
           idem
           kind
@@ -4941,7 +4978,13 @@
       [now kind amount idem %refused '' (clip-cord msg.out max-url) vendor]
     =/  hist=(list auto-charge-entry)  (prune-auto-history [entry history.st] now)
     =/  fails=@ud  +(consecutive-failures.st)
-    =/  perm=?  !=(402 status.out)
+    =/  perm=?
+      ?|  =(400 status.out)
+          =(401 status.out)
+          =(403 status.out)
+          =(404 status.out)
+          =(409 status.out)
+      ==
     =/  trip=?  |(perm (gte fails max-consecutive-failures.caps.cfg))
     :*  ?:(trip & paused.st)
         ?:(trip (clip-cord ?:(=('' msg.out) 'automated billing paused after repeated failures' msg.out) max-url) pause-reason.st)

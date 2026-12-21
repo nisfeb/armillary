@@ -1264,18 +1264,19 @@
     var hb = data.host_billing || (d && d.host_billing) || {};
     var linked = !!hb.linked;
     var anyOn = !!(tp.enabled || rp.enabled);
-    var pillCls = st.paused ? 'is-low' : (anyOn && linked ? 'is-ok' : 'is-empty');
-    var pillText = st.paused ? 'Paused' : (!anyOn ? 'Off' : (linked ? 'Active' : 'Saved card required'));
+    var hasPending = !!(st.pending_idem);
+    var pillCls = (st.paused || hasPending) ? 'is-low' : (!anyOn ? 'is-off' : (linked ? 'is-ok' : 'is-low'));
+    var pillText = st.paused ? 'Paused' : (hasPending ? 'Pending' : (!anyOn ? 'Off' : (linked ? 'Active' : 'Saved card required')));
     var out = '<div class="card" id="auto-billing-card">' +
       '<div class="ab-head"><h2>Automated billing &amp; replenishment</h2>' +
       '<span class="status-pill ' + pillCls + '">' + esc(pillText) + '</span></div>';
     if (!linked) {
       out += '<p class="muted">Link a stored card via host billing to enable automatic charges. You can configure your rules and safety caps now.</p>';
     }
-    if (st.paused) {
+    if (st.paused || hasPending) {
       var safeAct = webUrl(st.action_url);
-      out += '<div class="ab-alert" role="alert"><p><strong>Automated billing is paused:</strong> ' + esc(st.pause_reason || 'paused') + '</p>' +
-        (st.pending_idem ? '<p class="muted">Pending charge key: <code>' + esc(st.pending_idem) + '</code> ($' + esc(dollars(st.pending_amount || 0)) + '). Verify your balance before resuming.</p>' : '') +
+      out += '<div class="ab-alert" role="alert"><p><strong>' + (st.paused ? 'Automated billing is paused:' : 'Pending automated charge:') + '</strong> ' + esc(st.pause_reason || 'verify your balance before resuming') + '</p>' +
+        (hasPending ? '<p class="muted">Pending charge key: <code>' + esc(st.pending_idem) + '</code> ($' + esc(dollars(st.pending_amount || 0)) + '). Verify your balance before resuming.</p>' : '') +
         (safeAct ? '<p><a class="btn primary" href="' + esc(safeAct) + '" target="_blank" rel="noopener">Complete card verification</a></p>' : '') +
         '<button type="button" class="primary" data-resume-autobill="1">Resume automated billing</button></div>';
     }

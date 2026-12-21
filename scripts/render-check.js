@@ -348,6 +348,15 @@ var abXss = r.autoBillingCard({
   host_billing: { linked: true },
 }, { vendor: '~nisfeb', free: false });
 is(abXss.indexOf('javascript:') < 0, 'autoBillingCard rejects non-http action URLs');
+var abOff = r.autoBillingCard({ host_billing: { linked: true } }, { vendor: '~nisfeb', free: false });
+is(abOff.indexOf('status-pill is-off">Off<') > 0 && abOff.indexOf('is-empty') < 0,
+  'autoBillingCard renders neutral Off pill instead of red error pill when disabled');
+var abPend = r.autoBillingCard({
+  state: { paused: false, pending_idem: 'autotop_9_1_1000', pending_amount: 10000000 },
+  host_billing: { linked: true },
+}, { vendor: '~nisfeb', free: false });
+is(abPend.indexOf('Pending automated charge:') > 0 && abPend.indexOf('data-resume-autobill="1"') > 0,
+  'autoBillingCard surfaces pending alert and Resume button even before pause flag is set');
 is(r.autoBillingCard({}, { vendor: '~syx', free: true }) === '', 'autoBillingCard hides on free self-hosted ships');
 
 console.log('render-check ok');

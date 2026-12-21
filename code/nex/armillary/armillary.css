@@ -893,6 +893,10 @@ input.tags { width: 10em; }
   margin-bottom: 10px;
 }
 .ab-head h2 { margin: 0; }
+.status-pill.is-off {
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
 .ab-section {
   padding: 10px 0;
   border-top: 1px solid var(--border);

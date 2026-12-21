@@ -4070,8 +4070,9 @@
   ;<  ~  bind:m
     (poke-writer 0 (pairs:enjs:format ~[['op' s+'expire-tombstones']]))
   ;<  ~  bind:m  (tick-reins now)
+  ;<  ~  bind:m  (tick-compact ships)
   ;<  *  bind:m  (execute-auto-billing 0 |)
-  (tick-compact ships)
+  (pure:m ~)
 ::  +tick-leases: on the timer, a lease read under nine minutes ago is
 ::  left alone, so a pass right after a lease op does not call the
 ::  provider again for nothing. A forced pass reads every one.
@@ -4158,7 +4159,6 @@
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  skip-del=?  |
-  =/  hello-for=(unit @p)  ~
   |-
   ;<  began=@da  bind:m  get-time:io
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
@@ -4168,7 +4168,7 @@
     ::  read, whether or not this ship still has a vendor
     ;<  del=[queued=? aborted=?]  bind:m  (client-deletes began)
     ;<  after=(unit @p)  bind:m  (vendor-of 0)
-    ?.  =(vendor after)  $(skip-del |, hello-for ~)
+    ?.  =(vendor after)  $(skip-del |)
     ::  a ship with no vendor waits, but not forever: the prod that
     ::  named a vendor can land before the writer has written it down,
     ::  and then only a second look finds it. A delete op still queued
@@ -4177,29 +4177,12 @@
     ;<  ~  bind:m  (set-timer:io /idle (add now ?:(queued.del ~m1 ~m5)))
     ;<  *  bind:m  (take-wake /idle)
     ;<  ~  bind:m  (cancel-timer:io /idle)
-    $(skip-del |, hello-for ~)
-  ::  on first pass for a vendor whose view has never been fetched (e.g.
-  ::  a fresh install using the default ~nisfeb), fire one non-blocking
-  ::  hello so the vendor opens our account automatically
-  ;<  next-hello=(unit @p)  bind:m
-    ?:  =(hello-for vendor)  (pure:(fiber:fiber:nexus ,(unit @p)) hello-for)
-    ;<  vj0=json  bind:(fiber:fiber:nexus ,(unit @p))  (read-json (rf 0 / %'view.json'))
-    ?:  &(?=(^ (gt:arm vj0 'fetched')) =((scot %p u.vendor) (gs:arm vj0 'vendor')))
-      (pure:(fiber:fiber:nexus ,(unit @p)) vendor)
-    ;<  our=@p  bind:(fiber:fiber:nexus ,(unit @p))  get-our:io
-    ;<  ~  bind:(fiber:fiber:nexus ,(unit @p))
-      ?:  =(u.vendor our)
-        ;<  *  bind:(fiber:fiber:nexus ,~)  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] (en-inbox:arm [%hello ~])])
-        (pure:(fiber:fiber:nexus ,~) ~)
-      ;<  ws=[w=wire tw=wire]  bind:(fiber:fiber:nexus ,~)
-        (remote-poke-fire u.vendor [%& armillary-instance:arm %'inbox.sig'] (en-inbox:arm [%hello ~]))
-      (cancel-timer:io tw.ws)
-    (pure:(fiber:fiber:nexus ,(unit @p)) vendor)
+    $(skip-del |)
   ::  service the active vendor BEFORE pending deletes so a dead vendor
   ::  with a queued delete-account never stalls the current vendor
   ;<  ~  bind:m  (client-pass u.vendor)
   ;<  after=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(vendor after)  $(skip-del |, hello-for next-hello)
+  ?.  =(vendor after)  $(skip-del |)
   ::  after an abort wakes us out of a dead-vendor delete wait, skip
   ::  re-entering client-deletes on that single immediate follow-up pass
   ::  so we finish servicing the active vendor and wait on /tick instead
@@ -4209,15 +4192,15 @@
     ;<  q=?  bind:(fiber:fiber:nexus ,[? ?])  has-delete-ops
     (pure:(fiber:fiber:nexus ,[? ?]) [q |])
   ;<  after2=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(vendor after2)  $(skip-del |, hello-for next-hello)
+  ?.  =(vendor after2)  $(skip-del |)
   ;<  fresh-op=?  bind:m  (has-unsent-ops began)
-  ?:  fresh-op  $(skip-del |, hello-for next-hello)
-  ?:  aborted.del  $(skip-del &, hello-for next-hello)
+  ?:  fresh-op  $(skip-del |)
+  ?:  aborted.del  $(skip-del &)
   ;<  now=@da  bind:m  get-time:io
   ;<  ~  bind:m  (set-timer:io /tick (add now ?:(queued.del ~m1 ~m5)))
   ;<  ~  bind:m  (take-fresh-prod began)
   ;<  ~  bind:m  (cancel-timer:io /tick)
-  $(skip-del |, hello-for next-hello)
+  $(skip-del |)
 ++  has-delete-ops
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
@@ -8759,6 +8742,10 @@
   =/  doc=json  (en-host-billing-full:arm merged)
   ?:  =(curj doc)  (note-then-no 'set-host-billing' 'unchanged' '')
   ;<  ~  bind:m  (over:io (rf 0 / %'host-billing.json') [[/ %json] doc])
+  ;<  ~  bind:m
+    ?.  &(!=('' url.cur) |(!=(url.cur url.merged) !=(token.cur token.merged)))
+      (pure:(fiber:fiber:nexus ,~) ~)
+    (pause-auto-billing-if-active 'host billing endpoint or token changed; review and resume automated billing')
   ;<  ~  bind:m  (note 'set-host-billing' & '' '' --0)
   (pure:m &)
 ::  +serve-host-billing: owner read of /host-billing.json (token masked).
@@ -9256,20 +9243,34 @@
         ['idem' s+idem]
         ['vendor' s+vendor]
     ==
-  %-  pairs:enjs:format
-  %+  weld  base
-  ?-    -.out
-      %paid
-    ~[['outcome' s+'paid'] ['charge_id' s+charge-id.out] ['credited' (en-num:arm credited.out)]]
-      %pending
-    ~[['outcome' s+'pending'] ['msg' s+msg.out]]
-      %action
-    ~[['outcome' s+'action'] ['url' s+url.out] ['msg' s+msg.out]]
-      %fallback
-    ~[['outcome' s+'fallback'] ['msg' s+msg.out]]
-      %refused
-    ~[['outcome' s+'refused'] ['status' (en-num:arm status.out)] ['msg' s+msg.out] ['ambiguous' b+ambiguous.out]]
-  ==
+  =/  extra=(list [@t json])
+    ?-    -.out
+        %paid
+      :~  ['outcome' s+'paid']
+          ['charge_id' s+charge-id.out]
+          ['credited' (en-num:arm credited.out)]
+      ==
+        %pending
+      :~  ['outcome' s+'pending']
+          ['msg' s+msg.out]
+      ==
+        %action
+      :~  ['outcome' s+'action']
+          ['url' s+url.out]
+          ['msg' s+msg.out]
+      ==
+        %fallback
+      :~  ['outcome' s+'fallback']
+          ['msg' s+msg.out]
+      ==
+        %refused
+      :~  ['outcome' s+'refused']
+          ['status' (en-num:arm status.out)]
+          ['msg' s+msg.out]
+          ['ambiguous' b+ambiguous.out]
+      ==
+    ==
+  (pairs:enjs:format (weld base extra))
 ++  en-outcome-json
   |=  out=stored-card-outcome:arm
   ^-  json
@@ -9347,6 +9348,18 @@
     :~  ['ran' b+|]
         ['decision' (en-auto-decision:arm dec)]
         ['state' (en-auto-billing-state:arm st)]
+    ==
+      %stale-pending
+    ;<  ~  bind:m
+      (poke-writer up (pairs:enjs:format ~[['op' s+'auto-billing-pause'] ['reason' s+reason.dec]]))
+    =/  st-paused=auto-billing-state:arm
+      (apply-auto-billing-pause:arm st reason.dec)
+    %-  pure:m
+    %-  pairs:enjs:format
+    :~  ['ran' b+|]
+        ['paused' b+&]
+        ['decision' (en-auto-decision:arm dec)]
+        ['state' (en-auto-billing-state:arm st-paused)]
     ==
       %skip-replenish
     ;<  ~  bind:m
@@ -9556,7 +9569,9 @@
   =/  next=auto-billing-state:arm  (apply-auto-billing-resume:arm st)
   ;<  ~  bind:m
     (poke-writer 1 (pairs:enjs:format ~[['op' s+'auto-billing-resume']]))
-  ;<  ~  bind:m  (prod-tick-autobill 1)
+  ::  prod client.sig to fetch a fresh vendor view before automated
+  ::  billing evaluates again (absorb-view then prods tick.sig)
+  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
   (send-json eyre-id 200 (pairs:enjs:format ~[['ok' b+&] ['state' (en-auto-billing-state:arm next)]]))
 ++  serve-run-auto-billing
   |=  [eyre-id=@ta jon=json]

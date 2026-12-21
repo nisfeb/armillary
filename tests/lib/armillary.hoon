@@ -2102,13 +2102,19 @@
     (expect-eq !>(`(each (unit @p) @t)`[%& `~nisfeb]) !>((de-op-vendor:arm (jo '{"reset":true}'))))
     (expect-eq !>(`(each (unit @p) @t)`[%& ~]) !>((de-op-vendor:arm (jo '{"ship":"   "}'))))
     (expect !>((refused (de-op-vendor:arm (jo '{"ship":"~~zod"}')))))
-    ::  resolve-vendor defaults to ~nisfeb unless explicitly overridden
+    ::  resolve-vendor defaults to ~nisfeb on fresh installs and preserves legacy {"ship":""}
     (expect-eq !>(`~nisfeb) !>((resolve-vendor:arm (jo '{}'))))
-    (expect-eq !>(`~nisfeb) !>((resolve-vendor:arm (jo '{"ship":""}'))))
     (expect-eq !>(`~nisfeb) !>((resolve-vendor:arm (jo '{"ship":"~nisfeb","overridden":false}'))))
-    (expect-eq !>('~nisfeb') !>((resolve-vendor-cord:arm (jo '{"ship":""}'))))
-    (expect !>((vendor-is-default:arm (jo '{"ship":""}'))))
+    (expect-eq !>(`~nisfeb) !>((resolve-vendor:arm (jo '{"ship":"","overridden":false}'))))
+    (expect-eq !>('~nisfeb') !>((resolve-vendor-cord:arm (jo '{}'))))
+    (expect !>((vendor-is-default:arm (jo '{}'))))
     (expect !>((vendor-is-default:arm (jo '{"ship":"~nisfeb","overridden":false}'))))
+    ::  legacy {"ship":""} without overridden key stays unconfigured on upgrade
+    (expect-eq !>(~) !>((resolve-vendor:arm (jo '{"ship":""}'))))
+    (expect-eq !>('') !>((resolve-vendor-cord:arm (jo '{"ship":""}'))))
+    (expect !>(!(vendor-is-default:arm (jo '{"ship":""}'))))
+    ::  non-object JSON rejected by de-op-vendor
+    (expect !>((refused (de-op-vendor:arm (jo '[]')))))
     ::  explicit clear and explicit alternative override are preserved
     (expect-eq !>(~) !>((resolve-vendor:arm (jo '{"ship":"","overridden":true}'))))
     (expect-eq !>('') !>((resolve-vendor-cord:arm (jo '{"ship":"","overridden":true}'))))
@@ -2192,6 +2198,10 @@
     (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k1' '~nisfeb' [%paid 'ch_1' 10.000.000] t0)
   =/  d-cd-hit  (eval-auto-billing:arm cfg-top st-paid '~nisfeb' | fresh-cd hb | (add t0 ~m30))
   =/  d-cd-ok   (eval-auto-billing:arm cfg-top st-paid '~nisfeb' | fresh-cd hb | (add t0 ~h1))
+  ::  pre-charge view (fetched <= last-topup-at) must NOT double-charge even after 15m cooldown
+  =/  cfg-cd15=auto-billing-config:arm
+    [[& 2.000.000 10.000.000 15] replenish.def caps.def]
+  =/  d-prechg  (eval-auto-billing:arm cfg-cd15 st-paid '~nisfeb' | fresh-low hb | (add t0 ~m16))
   =/  cfg-tight=auto-billing-config:arm
     [topup.cfg-top replenish.cfg-top [50.000.000 15.000.000 1 500.000.000 20 3]]
   =/  d-cap-cnt  (eval-auto-billing:arm cfg-tight st-paid '~nisfeb' | fresh-cap hb | (add t0 ~h2))
@@ -2214,6 +2224,7 @@
     (expect !>(?=(%charge -.d-neg)))
     (expect !>(?=(%none -.d-cd-hit)))
     (expect !>(?=(%charge -.d-cd-ok)))
+    (expect !>(?=(%none -.d-prechg)))
     (expect !>(?=(%none -.d-cap-cnt)))
   ==
 ++  test-auto-billing-replenish
@@ -2249,8 +2260,15 @@
   =/  d-tt-clamp  (eval-auto-billing:arm cfg-topto st-sched '~nisfeb' | vw-neg hb | t30)
   =/  st-late=auto-billing-state:arm
     (apply-auto-billing-result:arm cfg-rep st-sched %replenish 20.000.000 'rep90' '~nisfeb' [%paid 'ch_90' 20.000.000] t90)
+  ::  after a 402 decline, retry after backoff uses a distinct idempotency key
+  =/  st-rep-dec=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg-rep st-sched %replenish 20.000.000 'rep1' '~nisfeb' [%refused 402 'declined' |] t30)
+  =/  vw-30b=json   (jo '{"balance":5000000,"fetched":"2027-01-20T14:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  d-rep-ret  (eval-auto-billing:arm cfg-rep st-rep-dec '~nisfeb' | vw-30b hb | (add t30 ~h2))
   =/  k-due=@t    ?:(?=(%charge -.d-due) `@t`kind.d-due '')
   =/  k-ov=@t     ?:(?=(%charge -.d-overage) `@t`kind.d-overage '')
+  =/  id-rep1=@t  ?:(?=(%charge -.d-due) idem.d-due '')
+  =/  id-rep2=@t  ?:(?=(%charge -.d-rep-ret) idem.d-rep-ret '')
   =/  a-tt8=@ud   ?:(?=(%charge -.d-tt-8) amount.d-tt-8 0)
   =/  a-ttc=@ud   ?:(?=(%charge -.d-tt-clamp) amount.d-tt-clamp 0)
   ;:  weld
@@ -2265,6 +2283,8 @@
     (expect-eq !>(8.000.000) !>(a-tt8))
     (expect-eq !>(15.000.000) !>(a-ttc))
     (expect-eq !>(`(add t90 ~d30)) !>(next-replenish-at.st-late))
+    (expect !>(?=(%charge -.d-rep-ret)))
+    (expect !>(!=(id-rep1 id-rep2)))
   ==
 ++  test-auto-billing-circuit-breaker
   =/  t0=@da  ~2026.12.21..12.00.00
@@ -2289,11 +2309,24 @@
   =/  st-402c  (apply-auto-billing-result:arm cfg-top st-402b %auto-topup 10.000.000 'k4c' '~nisfeb' [%refused 402 'declined' |] (add t0 ~h4))
   =/  st-res   (apply-auto-billing-resume:arm st-amb)
   =/  d-402bk  (eval-auto-billing:arm cfg-top st-402a '~nisfeb' | fresh-low hb | (add t0 ~m30))
+  ::  post-resume after ambiguous attempt still enforces cooldown and fresh-view gate
+  =/  d-res-cd  (eval-auto-billing:arm cfg-top st-res '~nisfeb' | fresh-low hb | (add t0 ~m30))
+  ::  429 is non-ambiguous transient refusal (does not pause immediately)
+  =/  p-429    (parse-stored-card-resp:arm 429 '{"error":{"message":"slow down"}}' 10.000.000)
+  =/  st-429   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k429' '~nisfeb' p-429 t0)
+  ::  401 permanent refusal pauses immediately
+  =/  st-401   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k401' '~nisfeb' [%refused 401 'bad tok' |] t0)
+  ::  crashed in-flight begin (>5m old) triggers %stale-pending so tick auto-pauses
+  =/  st-beg   (apply-auto-billing-begin:arm st0 %auto-topup 10.000.000 'kbeg' '~nisfeb' t0)
+  =/  d-inflt  (eval-auto-billing:arm cfg-top st-beg '~nisfeb' | fresh-low hb | (add t0 ~m2))
+  =/  d-stlp   (eval-auto-billing:arm cfg-top st-beg '~nisfeb' | fresh-low hb | (add t0 ~m6))
   %-  zing
   :~  (expect !>(paused.st-pend))
       (expect-eq !>('kp') !>(pending-idem.st-pend))
+      (expect-eq !>(`t0) !>(last-topup-at.st-pend))
       (expect !>(paused.st-amb))
       (expect-eq !>('ka') !>(pending-idem.st-amb))
+      (expect-eq !>(`t0) !>(last-topup-at.st-amb))
       (expect !>(paused.st-act))
       (expect-eq !>('https://stripe.com/3ds') !>(action-url.st-act))
       (expect !>(paused.st-fb))
@@ -2302,8 +2335,14 @@
       (expect !>(?=(%none -.d-402bk)))
       (expect !>(!paused.st-402b))
       (expect !>(paused.st-402c))
+      (expect !>(!paused.st-429))
+      (expect-eq !>([%refused 429 'slow down' |]) !>(p-429))
+      (expect !>(paused.st-401))
       (expect !>(!paused.st-res))
       (expect-eq !>('') !>(pending-idem.st-res))
       (expect-eq !>(0) !>(consecutive-failures.st-res))
+      (expect !>(?=(%none -.d-res-cd)))
+      (expect !>(?=(%none -.d-inflt)))
+      (expect !>(?=(%stale-pending -.d-stlp)))
   ==
 --
