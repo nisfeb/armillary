@@ -430,9 +430,11 @@
     [%| 'base_url: 1 to 500 bytes']
   =/  name=@t  ?:(=('' (gs jon 'name')) id (gs jon 'name'))
   ?:  (gth (met 3 name) max-id)  [%| 'name: 1 to 64 bytes']
-  =/  host=@t  ?.(?=(%reins akind) '' (trim-cord (gs jon 'host')))
-  ?:  &(?=(%reins akind) !=('' host) ?=(~ (slaw %p host)))
+  =/  host-raw=@t  ?.(?=(%reins akind) '' (trim-cord (gs jon 'host')))
+  =/  host-p=(unit @p)  ?:(=('' host-raw) ~ (parse-ship host-raw))
+  ?:  &(?=(%reins akind) !=('' host-raw) ?=(~ host-p))
     [%| 'host: a ship name such as ~zod, or blank']
+  =/  host=@t  ?~(host-p '' (scot %p u.host-p))
   =/  acct=@t  ?.(?=(%reins akind) '' (trim-cord (gs jon 'account')))
   ?:  &(?=(%reins akind) (gth (met 3 acct) max-id))
     [%| 'account: at most 64 bytes']
@@ -2605,14 +2607,68 @@
     ?.  ?=([%o *] op)  'placing'
     ?:((gb op 'sent') 'sent' 'queued')
   (pairs:enjs:format ~[['phase' s+phase]])
-::  +de-op-vendor: the vendor ship, or ~ to stop being anyone's customer
+::  ==  default provider and lenient @p normalization
+::
+++  default-vendor       ~nisfeb
+++  default-vendor-cord  '~nisfeb'
+::  +parse-ship: parse a ship name leniently, trimming surrounding ASCII
+::  whitespace, lowercasing, and adding a leading '~' when omitted.
+::  Rejects empty cords, multiple leading tildes (e.g. '~~zod'),
+::  embedded whitespace, and invalid @p syllables.
+::
+++  parse-ship
+  |=  raw=@t
+  ^-  (unit @p)
+  =/  trimmed=@t  (trim-cord raw)
+  ?:  =('' trimmed)  ~
+  =/  low=tape  (cass (trip trimmed))
+  ?~  low  ~
+  =/  canon=@t
+    ?:  =('~' i.low)  (crip low)
+    (crip ['~' low])
+  (slaw %p canon)
+::  +resolve-vendor: effective vendor ship from /vendor.json. Defaults
+::  to ~nisfeb unless explicitly overridden (either to an alternative @p
+::  or explicitly cleared with {"ship": "", "overridden": true}).
+::
+++  resolve-vendor
+  |=  vj=json
+  ^-  (unit @p)
+  ?.  ?=([%o *] vj)  `default-vendor
+  =/  raw=@t  (trim-cord (gs vj 'ship'))
+  ?:  !=('' raw)
+    =/  parsed=(unit @p)  (parse-ship raw)
+    ?^  parsed  parsed
+    ?:((gb vj 'overridden') ~ `default-vendor)
+  ?:  (gb vj 'overridden')  ~
+  `default-vendor
+::  +resolve-vendor-cord: effective vendor as a canonical @p cord, or ''.
+::
+++  resolve-vendor-cord
+  |=  vj=json
+  ^-  @t
+  =/  v=(unit @p)  (resolve-vendor vj)
+  ?~(v '' (scot %p u.v))
+::  +vendor-is-default: true when /vendor.json resolves to the hardcoded
+::  default provider (~nisfeb) without an explicit override.
+::
+++  vendor-is-default
+  |=  vj=json
+  ^-  ?
+  =/  v=(unit @p)  (resolve-vendor vj)
+  &(?=(^ v) =(default-vendor u.v) !(gb vj 'overridden'))
+::  +de-op-vendor: the vendor ship, or ~ to stop being anyone's customer.
+::  Gracefully normalizes @p input (whitespace, case, optional '~') and
+::  supports {"reset": true} to return to the default provider (~nisfeb).
 ::
 ++  de-op-vendor
   |=  jon=json
   ^-  (each (unit @p) @t)
-  =/  raw=@t  (gs jon 'ship')
+  ?.  ?=([%o *] jon)  [%| 'a JSON object is required']
+  ?:  (gb jon 'reset')  [%& `default-vendor]
+  =/  raw=@t  (trim-cord (gs jon 'ship'))
   ?:  =('' raw)  [%& ~]
-  =/  who=(unit @p)  (slaw %p raw)
+  =/  who=(unit @p)  (parse-ship raw)
   ?~(who [%| 'ship: not an @p'] [%& `u.who])
 ::  +de-op-store-key: an inference key fetched from the vendor's view
 ::
@@ -3694,6 +3750,7 @@
   %-  pairs:enjs:format
   :~  ['self' s+(scot %p self)]
       ['vendor' s+vendor]
+      ['default_vendor' s+default-vendor-cord]
       ['configured' b+configured]
       ['free' b+free]
       ['closed' b+closed]
@@ -4089,4 +4146,818 @@
   =/  c4=json  (try 5 1)
   ?:  (lte (met 3 (jam c4)) 7.200)  c4
   (try 0 1)
+::  ==  automated billing: threshold auto top-up and scheduled
+::      replenishment rules with safety caps and deterministic idempotency
+::
+++  max-auto-monthly-micro  5.000.000.000      ::  $5,000.00 rolling 30d ceiling
+++  max-auto-monthly-count  100                ::  at most 100 auto charges per 30d
+++  min-auto-cooldown-min   15                 ::  minimum 15m cooldown between auto top-ups
+++  max-auto-cooldown-min   10.080             ::  maximum 7d cooldown
+++  min-replenish-days      1
+++  max-replenish-days      365
+++  max-auto-failures       10
+++  max-auto-history        100
+++  auto-view-max-age       ~m20               ::  never auto-charge on a view older than 20m
+::  +$  auto-topup-rule: threshold-based automatic credit top-up.
+::
++$  auto-topup-rule
+  $:  enabled=?
+      threshold-micro=@ud
+      amount-micro=@ud
+      cooldown-minutes=@ud
+  ==
+::  +$  replenish-rule: scheduled subscription / periodic replenishment.
+::  %fixed adds amount-micro each period; %top-to tops balance up to
+::  amount-micro (clamped by single-charge cap and skipped when within
+::  $1.00 of target). pause-when-subscribed avoids double billing when
+::  an active vendor Stripe subscription is already running.
+::
++$  replenish-rule
+  $:  enabled=?
+      mode=?(%fixed %top-to)
+      interval=?(%weekly %monthly %custom)
+      interval-days=@ud
+      amount-micro=@ud
+      pause-when-subscribed=?
+  ==
+::  +$  auto-billing-caps: owner-configurable safety caps bounded by
+::  hard system ceilings.
+::
++$  auto-billing-caps
+  $:  max-single-micro=@ud
+      max-daily-micro=@ud
+      max-daily-count=@ud
+      max-monthly-micro=@ud
+      max-monthly-count=@ud
+      max-consecutive-failures=@ud
+  ==
++$  auto-billing-config
+  $:  topup=auto-topup-rule
+      replenish=replenish-rule
+      caps=auto-billing-caps
+  ==
+++  default-auto-billing-config
+  ^-  auto-billing-config
+  :*  [| 2.000.000 10.000.000 60]
+      [| %fixed %monthly 30 20.000.000 &]
+      [50.000.000 100.000.000 3 500.000.000 20 3]
+  ==
++$  auto-charge-status
+  ?(%paid %pending %action %refused %ambiguous)
++$  auto-charge-kind
+  ?(%auto-topup %replenish)
++$  auto-charge-entry
+  $:  at=@da
+      kind=auto-charge-kind
+      amount=@ud
+      idem=@t
+      status=auto-charge-status
+      charge-id=@t
+      note=@t
+      vendor=@t
+  ==
++$  auto-billing-state
+  $:  paused=?
+      pause-reason=@t
+      consecutive-failures=@ud
+      last-topup-at=(unit @da)
+      last-replenish-at=(unit @da)
+      next-replenish-at=(unit @da)
+      pending-idem=@t
+      pending-kind=?(%none %auto-topup %replenish)
+      pending-amount=@ud
+      pending-at=(unit @da)
+      pending-vendor=@t
+      action-url=@t
+      last-checked-at=(unit @da)
+      last-outcome=@t
+      history=(list auto-charge-entry)
+  ==
+++  empty-auto-billing-state
+  ^-  auto-billing-state
+  [| '' 0 ~ ~ ~ '' %none 0 ~ '' '' ~ '' ~]
++$  auto-decision
+  $%  [%none reason=@t]
+      [%skip-replenish reason=@t next-at=@da]
+      [%charge kind=auto-charge-kind amount=@ud idem=@t reason=@t]
+  ==
+::  +de-auto-billing-config: validate and parse an automated billing
+::  configuration document. Missing sections inherit from .base so
+::  partial updates preserve sibling rules.
+::
+++  de-auto-billing-config
+  |=  [jon=json base=auto-billing-config]
+  ^-  (each auto-billing-config @t)
+  ?.  ?=([%o *] jon)  [%| 'a JSON object is required']
+  =/  tj=json  (gj jon 'auto_topup')
+  ?:  &(!?=(~ tj) !?=([%o *] tj))  [%| 'auto_topup: a JSON object is required']
+  =/  rj=json  (gj jon 'replenish')
+  ?:  &(!?=(~ rj) !?=([%o *] rj))  [%| 'replenish: a JSON object is required']
+  =/  cj=json  (gj jon 'caps')
+  ?:  &(!?=(~ cj) !?=([%o *] cj))  [%| 'caps: a JSON object is required']
+  ::  validate whole numbers across all three sections
+  ?.  (wholes tj ~['threshold_micro' 'amount_micro' 'cooldown_minutes'])
+    [%| 'auto_topup: threshold_micro, amount_micro and cooldown_minutes must be whole numbers']
+  ?.  (wholes rj ~['interval_days' 'amount_micro'])
+    [%| 'replenish: interval_days and amount_micro must be whole numbers']
+  ?.  (wholes cj ~['max_single_micro' 'max_daily_micro' 'max_daily_count' 'max_monthly_micro' 'max_monthly_count' 'max_consecutive_failures'])
+    [%| 'caps: all limits must be whole numbers']
+  ::  caps
+  =/  msing=@ud
+    ?:((has-key cj 'max_single_micro') (gn cj 'max_single_micro') max-single-micro.caps.base)
+  ?:  |((lth msing min-stored-card-micro) (gth msing max-topup-micro))
+    [%| 'caps.max_single_micro: between $1.00 and $500.00']
+  ?.  =(0 (mod msing 10.000))
+    [%| 'caps.max_single_micro: whole cents required']
+  =/  mday=@ud
+    ?:((has-key cj 'max_daily_micro') (gn cj 'max_daily_micro') max-daily-micro.caps.base)
+  ?:  |((lth mday min-stored-card-micro) (gth mday max-topup-daily-micro))
+    [%| 'caps.max_daily_micro: between $1.00 and $1,000.00']
+  ?.  =(0 (mod mday 10.000))
+    [%| 'caps.max_daily_micro: whole cents required']
+  ?:  (lth mday msing)
+    [%| 'caps.max_daily_micro: must be at least max_single_micro']
+  =/  mdcnt=@ud
+    ?:((has-key cj 'max_daily_count') (gn cj 'max_daily_count') max-daily-count.caps.base)
+  ?:  |((lth mdcnt 1) (gth mdcnt max-topup-daily-count))
+    [%| 'caps.max_daily_count: between 1 and 10']
+  =/  mmon=@ud
+    ?:((has-key cj 'max_monthly_micro') (gn cj 'max_monthly_micro') max-monthly-micro.caps.base)
+  ?:  |((lth mmon min-stored-card-micro) (gth mmon max-auto-monthly-micro))
+    [%| 'caps.max_monthly_micro: between $1.00 and $5,000.00']
+  ?.  =(0 (mod mmon 10.000))
+    [%| 'caps.max_monthly_micro: whole cents required']
+  ?:  (lth mmon mday)
+    [%| 'caps.max_monthly_micro: must be at least max_daily_micro']
+  =/  mmcnt=@ud
+    ?:((has-key cj 'max_monthly_count') (gn cj 'max_monthly_count') max-monthly-count.caps.base)
+  ?:  |((lth mmcnt 1) (gth mmcnt max-auto-monthly-count))
+    [%| 'caps.max_monthly_count: between 1 and 100']
+  ?:  (lth mmcnt mdcnt)
+    [%| 'caps.max_monthly_count: must be at least max_daily_count']
+  =/  mfail=@ud
+    ?:((has-key cj 'max_consecutive_failures') (gn cj 'max_consecutive_failures') max-consecutive-failures.caps.base)
+  ?:  |((lth mfail 1) (gth mfail max-auto-failures))
+    [%| 'caps.max_consecutive_failures: between 1 and 10']
+  =/  caps=auto-billing-caps  [msing mday mdcnt mmon mmcnt mfail]
+  ::  auto top-up rule
+  =/  t-en=?
+    ?:((has-key tj 'enabled') (gb tj 'enabled') enabled.topup.base)
+  =/  t-thr=@ud
+    ?:((has-key tj 'threshold_micro') (gn tj 'threshold_micro') threshold-micro.topup.base)
+  ?:  (gth t-thr max-topup-micro)
+    [%| 'auto_topup.threshold_micro: at most $500.00']
+  ?.  =(0 (mod t-thr 10.000))
+    [%| 'auto_topup.threshold_micro: whole cents required']
+  =/  t-amt=@ud
+    ?:((has-key tj 'amount_micro') (gn tj 'amount_micro') amount-micro.topup.base)
+  ?:  |((lth t-amt min-stored-card-micro) (gth t-amt max-topup-micro))
+    [%| 'auto_topup.amount_micro: between $1.00 and $500.00']
+  ?.  =(0 (mod t-amt 10.000))
+    [%| 'auto_topup.amount_micro: whole cents required']
+  ?:  &(t-en (gth t-amt max-single-micro.caps))
+    [%| 'auto_topup.amount_micro: exceeds caps.max_single_micro']
+  =/  t-cd=@ud
+    ?:((has-key tj 'cooldown_minutes') (gn tj 'cooldown_minutes') cooldown-minutes.topup.base)
+  ?:  |((lth t-cd min-auto-cooldown-min) (gth t-cd max-auto-cooldown-min))
+    [%| 'auto_topup.cooldown_minutes: between 15 and 10080 minutes']
+  =/  topup=auto-topup-rule  [t-en t-thr t-amt t-cd]
+  ::  replenishment rule
+  =/  r-en=?
+    ?:((has-key rj 'enabled') (gb rj 'enabled') enabled.replenish.base)
+  =/  r-mode-raw=@t  (gs rj 'mode')
+  =/  r-mode=(unit ?(%fixed %top-to))
+    ?:  =('' r-mode-raw)      `mode.replenish.base
+    ?:  =('fixed' r-mode-raw)  `%fixed
+    ?:  =('top_to' r-mode-raw)  `%top-to
+    ?:  =('top-to' r-mode-raw)  `%top-to
+    ~
+  ?~  r-mode  [%| 'replenish.mode: fixed or top_to']
+  =/  r-int-raw=@t  (gs rj 'interval')
+  =/  r-int=(unit ?(%weekly %monthly %custom))
+    ?:  =('' r-int-raw)          `interval.replenish.base
+    ?:  =('weekly' r-int-raw)    `%weekly
+    ?:  =('monthly' r-int-raw)   `%monthly
+    ?:  =('custom' r-int-raw)    `%custom
+    ~
+  ?~  r-int  [%| 'replenish.interval: weekly, monthly or custom']
+  =/  r-days=@ud
+    ?-  u.r-int
+      %weekly   7
+      %monthly  30
+      %custom
+        ?:  (has-key rj 'interval_days')  (gn rj 'interval_days')
+        interval-days.replenish.base
+    ==
+  ?:  |((lth r-days min-replenish-days) (gth r-days max-replenish-days))
+    [%| 'replenish.interval_days: between 1 and 365 days']
+  =/  r-amt=@ud
+    ?:((has-key rj 'amount_micro') (gn rj 'amount_micro') amount-micro.replenish.base)
+  ?:  |((lth r-amt min-stored-card-micro) (gth r-amt max-topup-micro))
+    [%| 'replenish.amount_micro: between $1.00 and $500.00']
+  ?.  =(0 (mod r-amt 10.000))
+    [%| 'replenish.amount_micro: whole cents required']
+  ?:  &(r-en ?=(%fixed u.r-mode) (gth r-amt max-single-micro.caps))
+    [%| 'replenish.amount_micro: exceeds caps.max_single_micro']
+  =/  r-pws=?
+    ?:  (has-key rj 'pause_when_subscribed')  (gb rj 'pause_when_subscribed')
+    pause-when-subscribed.replenish.base
+  =/  repl=replenish-rule  [r-en u.r-mode u.r-int r-days r-amt r-pws]
+  [%& [topup repl caps]]
+++  de-auto-billing-config-stored
+  |=  jon=json
+  ^-  auto-billing-config
+  =/  got  (de-auto-billing-config jon default-auto-billing-config)
+  ?:(?=(%| -.got) default-auto-billing-config p.got)
+++  en-auto-billing-config
+  |=  c=auto-billing-config
+  ^-  json
+  %-  pairs:enjs:format
+  :~  :-  'auto_topup'
+      %-  pairs:enjs:format
+      :~  ['enabled' b+enabled.topup.c]
+          ['threshold_micro' (en-num threshold-micro.topup.c)]
+          ['amount_micro' (en-num amount-micro.topup.c)]
+          ['cooldown_minutes' (en-num cooldown-minutes.topup.c)]
+      ==
+      :-  'replenish'
+      %-  pairs:enjs:format
+      :~  ['enabled' b+enabled.replenish.c]
+          ['mode' s+?:(?=(%top-to mode.replenish.c) 'top_to' 'fixed')]
+          ['interval' s+`@t`interval.replenish.c]
+          ['interval_days' (en-num interval-days.replenish.c)]
+          ['amount_micro' (en-num amount-micro.replenish.c)]
+          ['pause_when_subscribed' b+pause-when-subscribed.replenish.c]
+      ==
+      :-  'caps'
+      %-  pairs:enjs:format
+      :~  ['max_single_micro' (en-num max-single-micro.caps.c)]
+          ['max_daily_micro' (en-num max-daily-micro.caps.c)]
+          ['max_daily_count' (en-num max-daily-count.caps.c)]
+          ['max_monthly_micro' (en-num max-monthly-micro.caps.c)]
+          ['max_monthly_count' (en-num max-monthly-count.caps.c)]
+          ['max_consecutive_failures' (en-num max-consecutive-failures.caps.c)]
+      ==
+  ==
+++  de-auto-charge-entry
+  |=  jon=json
+  ^-  (unit auto-charge-entry)
+  ?.  ?=([%o *] jon)  ~
+  =/  at=(unit @da)  (gt jon 'at')
+  ?~  at  ~
+  =/  kr=@t  (gs jon 'kind')
+  =/  kind=(unit auto-charge-kind)
+    ?:  =('auto-topup' kr)  `%auto-topup
+    ?:  =('replenish' kr)   `%replenish
+    ~
+  ?~  kind  ~
+  =/  sr=@t  (gs jon 'status')
+  =/  st=(unit auto-charge-status)
+    ?:  =('paid' sr)       `%paid
+    ?:  =('pending' sr)    `%pending
+    ?:  =('action' sr)     `%action
+    ?:  =('refused' sr)    `%refused
+    ?:  =('ambiguous' sr)  `%ambiguous
+    ~
+  ?~  st  ~
+  `[u.at u.kind (gn jon 'amount') (gs jon 'idem') u.st (gs jon 'charge_id') (gs jon 'note') (gs jon 'vendor')]
+++  en-auto-charge-entry
+  |=  e=auto-charge-entry
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['at' (en-time at.e)]
+      ['kind' s+`@t`kind.e]
+      ['amount' (en-num amount.e)]
+      ['idem' s+idem.e]
+      ['status' s+`@t`status.e]
+      ['charge_id' s+charge-id.e]
+      ['note' s+note.e]
+      ['vendor' s+vendor.e]
+  ==
+++  de-auto-billing-state
+  |=  jon=json
+  ^-  auto-billing-state
+  ?.  ?=([%o *] jon)  empty-auto-billing-state
+  =/  pkr=@t  (gs jon 'pending_kind')
+  =/  pk=?(%none %auto-topup %replenish)
+    ?:  =('auto-topup' pkr)  %auto-topup
+    ?:  =('replenish' pkr)   %replenish
+    %none
+  =/  hist=(list auto-charge-entry)
+    (murn (ga jon 'history') de-auto-charge-entry)
+  :*  (gb jon 'paused')
+      (clip-cord (gs jon 'pause_reason') max-url)
+      (gn jon 'consecutive_failures')
+      (gt jon 'last_topup_at')
+      (gt jon 'last_replenish_at')
+      (gt jon 'next_replenish_at')
+      (clip-cord (gs jon 'pending_idem') max-id)
+      pk
+      (gn jon 'pending_amount')
+      (gt jon 'pending_at')
+      (clip-cord (gs jon 'pending_vendor') max-id)
+      =/(au=@t (gs jon 'action_url') ?:((safe-https-url au max-pay-url) au ''))
+      (gt jon 'last_checked_at')
+      (clip-cord (gs jon 'last_outcome') max-url)
+      (scag max-auto-history hist)
+  ==
+++  en-auto-billing-state
+  |=  s=auto-billing-state
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['paused' b+paused.s]
+      ['pause_reason' s+pause-reason.s]
+      ['consecutive_failures' (en-num consecutive-failures.s)]
+      ['last_topup_at' (en-maybe-time last-topup-at.s)]
+      ['last_replenish_at' (en-maybe-time last-replenish-at.s)]
+      ['next_replenish_at' (en-maybe-time next-replenish-at.s)]
+      ['pending_idem' s+pending-idem.s]
+      ['pending_kind' s+`@t`pending-kind.s]
+      ['pending_amount' (en-num pending-amount.s)]
+      ['pending_at' (en-maybe-time pending-at.s)]
+      ['pending_vendor' s+pending-vendor.s]
+      ['action_url' s+action-url.s]
+      ['last_checked_at' (en-maybe-time last-checked-at.s)]
+      ['last_outcome' s+last-outcome.s]
+      ['history' a+(turn history.s en-auto-charge-entry)]
+  ==
+++  en-auto-billing-summary
+  |=  [c=auto-billing-config s=auto-billing-state]
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['auto_topup_enabled' b+enabled.topup.c]
+      ['replenish_enabled' b+enabled.replenish.c]
+      ['paused' b+paused.s]
+      ['pause_reason' s+pause-reason.s]
+      ['next_replenish_at' (en-maybe-time next-replenish-at.s)]
+      ['pending' b+!=('' pending-idem.s)]
+  ==
+++  en-auto-decision
+  |=  d=auto-decision
+  ^-  json
+  ?-    -.d
+      %none
+    (pairs:enjs:format ~[['action' s+'none'] ['reason' s+reason.d]])
+      %skip-replenish
+    %-  pairs:enjs:format
+    :~  ['action' s+'skip-replenish']
+        ['reason' s+reason.d]
+        ['next_at' (en-time next-at.d)]
+    ==
+      %charge
+    %-  pairs:enjs:format
+    :~  ['action' s+'charge']
+        ['kind' s+`@t`kind.d]
+        ['amount' (en-num amount.d)]
+        ['idem' s+idem.d]
+        ['reason' s+reason.d]
+    ==
+  ==
+++  en-auto-stored-card-req
+  |=  [ship=@p vendor=@t kind=auto-charge-kind amount=@ud idem=@t]
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['ship' s+(scot %p ship)]
+      ['vendor' s+vendor]
+      ['amount_micro' (en-num amount)]
+      ['amount_cents' (en-num (div amount 10.000))]
+      ['currency' s+'usd']
+      ['plan' s+'']
+      ['idempotency_key' s+idem]
+      ['trigger' s+`@t`kind]
+  ==
+::  +prune-auto-history: keep rolling 30-day history capped at 100 rows.
+::
+++  prune-auto-history
+  |=  [rows=(list auto-charge-entry) now=@da]
+  ^-  (list auto-charge-entry)
+  =/  cutoff=@da  ?:((lth now ~d30) *@da (sub now ~d30))
+  %+  scag  max-auto-history
+  (skim rows |=(e=auto-charge-entry (gte at.e cutoff)))
+::  +auto-window-totals: compute rolling 24h and 30d charge counts and
+::  spend (counting paid, pending, action, and ambiguous charges, never
+::  definitely-refused charges), plus the newest refused timestamp.
+::
+++  auto-window-totals
+  |=  [rows=(list auto-charge-entry) now=@da]
+  ^-  [day-cnt=@ud day-spent=@ud mon-cnt=@ud mon-spent=@ud last-refused=(unit @da)]
+  =/  cut1=@da   ?:((lth now ~d1) *@da (sub now ~d1))
+  =/  cut30=@da  ?:((lth now ~d30) *@da (sub now ~d30))
+  %+  roll  rows
+  |=  $:  e=auto-charge-entry
+          acc=[dc=@ud ds=@ud mc=@ud ms=@ud lr=(unit @da)]
+      ==
+  ?:  ?=(%refused status.e)
+    =/  nlr=(unit @da)
+      ?~  lr.acc  `at.e
+      ?:((gth at.e u.lr.acc) `at.e lr.acc)
+    acc(lr nlr)
+  =/  in30=?  (gte at.e cut30)
+  =/  in1=?   (gte at.e cut1)
+  :*  ?:(in1 +(dc.acc) dc.acc)
+      ?:(in1 (add ds.acc amount.e) ds.acc)
+      ?:(in30 +(mc.acc) mc.acc)
+      ?:(in30 (add ms.acc amount.e) ms.acc)
+      lr.acc
+  ==
+::  +auto-idem-key: deterministic idempotency key for an automated
+::  charge, strictly id-ok (letters, digits, _ and -, <= 64 bytes).
+::  Uses mug of vendor plus slot and amount cents so retries or crashes
+::  in the same window reuse the exact same key.
+::
+++  auto-idem-key
+  |=  [kind=auto-charge-kind slot=@ud vendor=@t amount=@ud]
+  ^-  @t
+  =/  vh=@ud  (mug vendor)
+  =/  cents=@ud  (div amount 10.000)
+  =/  pre=tape  ?:(?=(%replenish kind) "autorep_" "autotop_")
+  %-  crip
+  ;:  weld
+    pre
+    (a-co:co slot)
+    "_"
+    (a-co:co (mod vh 1.000.000))
+    "_"
+    (a-co:co cents)
+  ==
+::  +check-auto-caps: enforce owner caps and hard system ceilings on a
+::  candidate automated charge amount.
+::
+++  check-auto-caps
+  |=  $:  caps=auto-billing-caps
+          amount=@ud
+          day-cnt=@ud
+          day-spent=@ud
+          mon-cnt=@ud
+          mon-spent=@ud
+      ==
+  ^-  (each ~ @t)
+  =/  sing-cap=@ud  (min max-single-micro.caps max-topup-micro)
+  =/  day-cap=@ud   (min max-daily-micro.caps max-topup-daily-micro)
+  =/  dcnt-cap=@ud  (min max-daily-count.caps max-topup-daily-count)
+  =/  mon-cap=@ud   (min max-monthly-micro.caps max-auto-monthly-micro)
+  =/  mcnt-cap=@ud  (min max-monthly-count.caps max-auto-monthly-count)
+  ?:  (lth amount min-stored-card-micro)
+    [%| 'charge amount below $1.00 minimum']
+  ?:  (gth amount sing-cap)
+    [%| 'single automated charge cap exceeded']
+  ?:  (gte day-cnt dcnt-cap)
+    [%| 'daily automated charge count cap reached']
+  ?:  (gth (add day-spent amount) day-cap)
+    [%| 'daily automated spend cap exceeded']
+  ?:  (gte mon-cnt mcnt-cap)
+    [%| '30-day automated charge count cap reached']
+  ?:  (gth (add mon-spent amount) mon-cap)
+    [%| '30-day automated spend cap exceeded']
+  [%& ~]
+::  +eval-auto-billing: pure rule evaluator for automated top-ups and
+::  scheduled replenishment. Never recommends a charge on unfetched,
+::  stale, closed, free, unlinked, paused, pending, or wrong-vendor
+::  state.
+::
+++  eval-auto-billing
+  |=  $:  cfg=auto-billing-config
+          st=auto-billing-state
+          vendor=@t
+          free=?
+          view=json
+          hb=host-billing
+          allow-loop=?
+          now=@da
+      ==
+  ^-  auto-decision
+  ?:  &(!enabled.topup.cfg !enabled.replenish.cfg)
+    [%none 'automated billing is disabled']
+  ?:  paused.st
+    [%none ?:(=('' pause-reason.st) 'automated billing is paused' pause-reason.st)]
+  ?:  !=('' pending-idem.st)
+    [%none 'pending automated charge awaits confirmation']
+  ?:  =('' vendor)
+    [%none 'vendor: not set']
+  ?:  free
+    [%none 'account is free']
+  ?.  (host-billing-linked hb)
+    [%none 'stored card billing is not linked']
+  ?.  (safe-billing-url-mode url.hb max-url allow-loop)
+    [%none 'host billing URL must use https:// in live mode']
+  =/  fetched=(unit @da)  (gt view 'fetched')
+  ?~  fetched
+    [%none 'waiting for first balance read from vendor']
+  =/  vv=@t  (gs view 'vendor')
+  ?:  &(!=('' vv) !=(vv vendor))
+    [%none 'cached view belongs to another vendor']
+  ?:  (gb view 'closed')
+    [%none 'account is closed']
+  ?:  &((gth now u.fetched) (gth (sub now u.fetched) auto-view-max-age))
+    [%none 'cached balance is stale; waiting for fresh vendor read']
+  =/  tot  (auto-window-totals history.st now)
+  ::  enforce failure retry backoff (at least max(cooldown, 60m))
+  =/  backoff=@dr  (mul ~m1 (max 60 cooldown-minutes.topup.cfg))
+  ?:  &(?=(^ last-refused.tot) (lth now (add u.last-refused.tot backoff)))
+    [%none 'waiting for failure retry backoff']
+  =/  bal=@sd  (gsd view 'balance')
+  ::  1. Evaluate scheduled replenishment rule first
+  =/  rep-out=(unit auto-decision)
+    ?.  enabled.replenish.cfg  ~
+    =/  sub-active=?  (gb (gj view 'subscription') 'active')
+    ?:  &(pause-when-subscribed.replenish.cfg sub-active)  ~
+    =/  span=@dr  (mul ~d1 interval-days.replenish.cfg)
+    =/  due=(unit @da)
+      ?^  next-replenish-at.st  next-replenish-at.st
+      ?^  last-replenish-at.st  `(add u.last-replenish-at.st span)
+      `now
+    ?~  due  ~
+    ?:  (lth now u.due)  ~
+    ::  compute candidate amount for %fixed vs %top-to
+    =/  cand=(each @ud @t)
+      ?:  ?=(%fixed mode.replenish.cfg)
+        [%& amount-micro.replenish.cfg]
+      =/  target=@ud  amount-micro.replenish.cfg
+      ?:  &((syn:si bal) (gte (abs:si bal) target))
+        [%| 'balance already at or above replenishment target']
+      =/  deficit=@ud
+        ?:  (syn:si bal)  (sub target (abs:si bal))
+        (add target (abs:si bal))
+      ::  round up to whole cents and clamp to single-charge cap
+      =/  rounded=@ud  (mul 10.000 (div (add deficit 9.999) 10.000))
+      ?:  (lth rounded min-stored-card-micro)
+        [%| 'balance within $1.00 of replenishment target']
+      =/  sing-cap=@ud  (min max-single-micro.caps.cfg max-topup-micro)
+      [%& (min rounded sing-cap)]
+    ?:  ?=(%| -.cand)
+      `[%skip-replenish p.cand (add now span)]
+    =/  cap  (check-auto-caps caps.cfg p.cand day-cnt.tot day-spent.tot mon-cnt.tot mon-spent.tot)
+    ?:  ?=(%| -.cap)
+      `[%none p.cap]
+    =/  slot=@ud  (div (unix-secs u.due) 3.600)
+    =/  idem=@t   (auto-idem-key %replenish slot vendor p.cand)
+    `[%charge %replenish p.cand idem 'scheduled replenishment due']
+  ?^  rep-out  u.rep-out
+  ::  2. Evaluate threshold-based automatic credit top-up
+  ?.  enabled.topup.cfg
+    =/  sub-active=?  (gb (gj view 'subscription') 'active')
+    ?:  &(enabled.replenish.cfg pause-when-subscribed.replenish.cfg sub-active)
+      [%none 'replenishment paused while vendor subscription is active']
+    [%none 'next replenishment not due yet']
+  =/  thr=@ud  threshold-micro.topup.cfg
+  =/  below=?
+    ?:  (gth thr 0)  |(!(syn:si bal) (lth (abs:si bal) thr))
+    |(!(syn:si bal) =(--0 bal))
+  ?.  below
+    [%none 'balance above auto top-up threshold']
+  =/  cd=@dr  (mul ~m1 cooldown-minutes.topup.cfg)
+  ?:  &(?=(^ last-topup-at.st) (lth now (add u.last-topup-at.st cd)))
+    [%none 'auto top-up cooldown active']
+  =/  amt=@ud  amount-micro.topup.cfg
+  =/  cap  (check-auto-caps caps.cfg amt day-cnt.tot day-spent.tot mon-cnt.tot mon-spent.tot)
+  ?:  ?=(%| -.cap)
+    [%none p.cap]
+  =/  bucket=@ud  (div (unix-secs now) (mul 60 cooldown-minutes.topup.cfg))
+  =/  idem=@t     (auto-idem-key %auto-topup bucket vendor amt)
+  [%charge %auto-topup amt idem 'balance below auto top-up threshold']
+::  +apply-auto-billing-config: update schedule state when config is
+::  saved. Initializes next-replenish-at when replenishment turns on
+::  (either immediately if charge-now, else one interval from now) and
+::  clears it when turned off.
+::
+++  apply-auto-billing-config
+  |=  $:  old-cfg=auto-billing-config
+          new-cfg=auto-billing-config
+          st=auto-billing-state
+          charge-now=?
+          resume=?
+          now=@da
+      ==
+  ^-  auto-billing-state
+  =/  s1=auto-billing-state
+    ?.  resume  st
+    (apply-auto-billing-resume st)
+  =/  span=@dr  (mul ~d1 interval-days.replenish.new-cfg)
+  =/  next=(unit @da)
+    ?.  enabled.replenish.new-cfg  ~
+    ?:  charge-now  `now
+    ?:  |(!enabled.replenish.old-cfg ?=(~ next-replenish-at.s1))
+      `(add now span)
+    ?.  =(interval-days.replenish.old-cfg interval-days.replenish.new-cfg)
+      `(add now span)
+    next-replenish-at.s1
+  s1(next-replenish-at next)
+++  apply-auto-billing-begin
+  |=  [st=auto-billing-state kind=auto-charge-kind amount=@ud idem=@t vendor=@t now=@da]
+  ^-  auto-billing-state
+  :*  paused.st
+      pause-reason.st
+      consecutive-failures.st
+      last-topup-at.st
+      last-replenish-at.st
+      next-replenish-at.st
+      idem
+      kind
+      amount
+      `now
+      vendor
+      action-url.st
+      `now
+      'charging'
+      history.st
+  ==
+++  apply-auto-billing-skip
+  |=  [st=auto-billing-state reason=@t next-at=@da now=@da]
+  ^-  auto-billing-state
+  :*  paused.st
+      pause-reason.st
+      consecutive-failures.st
+      last-topup-at.st
+      last-replenish-at.st
+      `next-at
+      pending-idem.st
+      pending-kind.st
+      pending-amount.st
+      pending-at.st
+      pending-vendor.st
+      action-url.st
+      `now
+      (clip-cord reason max-url)
+      history.st
+  ==
+++  apply-auto-billing-pause
+  |=  [st=auto-billing-state reason=@t]
+  ^-  auto-billing-state
+  :*  &
+      (clip-cord reason max-url)
+      consecutive-failures.st
+      last-topup-at.st
+      last-replenish-at.st
+      next-replenish-at.st
+      pending-idem.st
+      pending-kind.st
+      pending-amount.st
+      pending-at.st
+      pending-vendor.st
+      action-url.st
+      last-checked-at.st
+      last-outcome.st
+      history.st
+  ==
+++  apply-auto-billing-resume
+  |=  st=auto-billing-state
+  ^-  auto-billing-state
+  :*  |
+      ''
+      0
+      last-topup-at.st
+      last-replenish-at.st
+      next-replenish-at.st
+      ''
+      %none
+      0
+      ~
+      ''
+      ''
+      last-checked-at.st
+      last-outcome.st
+      history.st
+  ==
+::  +apply-auto-billing-result: record the outcome of an automated
+::  stored-card charge, update schedule/cooldown timestamps without
+::  catch-up bursts, and trip the circuit breaker on permanent,
+::  ambiguous, action-required, or repeated failures.
+::
+++  apply-auto-billing-result
+  |=  $:  cfg=auto-billing-config
+          st=auto-billing-state
+          kind=auto-charge-kind
+          amount=@ud
+          idem=@t
+          vendor=@t
+          out=stored-card-outcome
+          now=@da
+      ==
+  ^-  auto-billing-state
+  =/  span=@dr  (mul ~d1 interval-days.replenish.cfg)
+  ?-    -.out
+      %paid
+    =/  entry=auto-charge-entry
+      [now kind amount idem %paid charge-id.out (format-usd (sun:si credited.out) |) vendor]
+    =/  hist=(list auto-charge-entry)  (prune-auto-history [entry history.st] now)
+    :*  paused.st
+        pause-reason.st
+        0
+        ?:(?=(%auto-topup kind) `now last-topup-at.st)
+        ?:(?=(%replenish kind) `now last-replenish-at.st)
+        ?:(?=(%replenish kind) `(add now span) next-replenish-at.st)
+        ''
+        %none
+        0
+        ~
+        ''
+        ''
+        `now
+        (clip-cord (rap 3 'paid ' (format-usd (sun:si credited.out) |) ~) max-url)
+        hist
+    ==
+      %pending
+    =/  entry=auto-charge-entry
+      [now kind amount idem %pending '' (clip-cord msg.out max-url) vendor]
+    =/  hist=(list auto-charge-entry)  (prune-auto-history [entry history.st] now)
+    :*  &
+        'last automated charge is still pending; verify your balance and resume'
+        consecutive-failures.st
+        last-topup-at.st
+        last-replenish-at.st
+        next-replenish-at.st
+        idem
+        kind
+        amount
+        `now
+        vendor
+        action-url.st
+        `now
+        'pending'
+        hist
+    ==
+      %action
+    =/  entry=auto-charge-entry
+      [now kind amount idem %action '' (clip-cord msg.out max-url) vendor]
+    =/  hist=(list auto-charge-entry)  (prune-auto-history [entry history.st] now)
+    :*  &
+        'card requires 3DS confirmation; complete authentication and resume'
+        consecutive-failures.st
+        last-topup-at.st
+        last-replenish-at.st
+        next-replenish-at.st
+        idem
+        kind
+        amount
+        `now
+        vendor
+        ?:((safe-https-url url.out max-pay-url) url.out '')
+        `now
+        'requires_action'
+        hist
+    ==
+      %fallback
+    =/  entry=auto-charge-entry
+      [now kind amount idem %refused '' (clip-cord msg.out max-url) vendor]
+    =/  hist=(list auto-charge-entry)  (prune-auto-history [entry history.st] now)
+    :*  &
+        (clip-cord ?:(=('' msg.out) 'no saved card on file' msg.out) max-url)
+        +(consecutive-failures.st)
+        last-topup-at.st
+        last-replenish-at.st
+        next-replenish-at.st
+        ''
+        %none
+        0
+        ~
+        ''
+        action-url.st
+        `now
+        (clip-cord msg.out max-url)
+        hist
+    ==
+      %refused
+    ?:  ambiguous.out
+      =/  entry=auto-charge-entry
+        [now kind amount idem %ambiguous '' (clip-cord msg.out max-url) vendor]
+      =/  hist=(list auto-charge-entry)  (prune-auto-history [entry history.st] now)
+      :*  &
+          'last automated charge had an ambiguous outcome; verify your balance before resuming'
+          consecutive-failures.st
+          last-topup-at.st
+          last-replenish-at.st
+          next-replenish-at.st
+          idem
+          kind
+          amount
+          `now
+          vendor
+          action-url.st
+          `now
+          (clip-cord msg.out max-url)
+          hist
+      ==
+    =/  entry=auto-charge-entry
+      [now kind amount idem %refused '' (clip-cord msg.out max-url) vendor]
+    =/  hist=(list auto-charge-entry)  (prune-auto-history [entry history.st] now)
+    =/  fails=@ud  +(consecutive-failures.st)
+    =/  perm=?  !=(402 status.out)
+    =/  trip=?  |(perm (gte fails max-consecutive-failures.caps.cfg))
+    :*  ?:(trip & paused.st)
+        ?:(trip (clip-cord ?:(=('' msg.out) 'automated billing paused after repeated failures' msg.out) max-url) pause-reason.st)
+        fails
+        last-topup-at.st
+        last-replenish-at.st
+        next-replenish-at.st
+        ''
+        %none
+        0
+        ~
+        ''
+        action-url.st
+        `now
+        (clip-cord msg.out max-url)
+        hist
+    ==
+  ==
 --

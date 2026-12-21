@@ -124,6 +124,8 @@
           [%fall %& [/ %'view.json'] [[/ %json] [%o ~]]]
           [%fall %& [/ %'client.json'] [[/ %json] client-starter]]
           [%fall %& [/ %'host-billing.json'] [[/ %json] (en-host-billing-full:arm empty-host-billing:arm)]]
+          [%fall %& [/ %'auto-billing.json'] [[/ %json] (en-auto-billing-config:arm default-auto-billing-config:arm)]]
+          [%fall %& [/ %'auto-billing-state.json'] [[/ %json] (en-auto-billing-state:arm empty-auto-billing-state:arm)]]
           [%fall %& [/ %'topup-budget.json'] [[/ %json] [%a ~]]]
           [%over %& [/ %'topup-lock.json'] [[/ %json] [%o ~]]]
           [%fall %& [/beacon %rev] [[/ %json] (numb:enjs:format 0)]]
@@ -349,10 +351,21 @@
 ::  develop's http-res is a core, the dist kernel's a door whose road is
 ::  unused: taken bare, it builds on both (version 41)
 ++  srv  http-res:io
-::  +vendor-starter: the vendor ship. Empty means this ship is nobody's
-::  customer; PUT /api/vendor is the only thing that fills it.
+::  +vendor-starter: the default vendor ship (~nisfeb unless explicitly
+::  overridden via PUT /api/vendor or account deletion).
 ::
-++  vendor-starter  ^-(json (pairs:enjs:format ~[['ship' s+'']]))
+++  vendor-starter
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['ship' s+default-vendor-cord:arm]
+      ['overridden' b+|]
+  ==
+++  vendor-cleared
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['ship' s+'']
+      ['overridden' b+&]
+  ==
 ::  +client-starter: the ops sent and not yet seen in the view, by nonce
 ::
 ++  client-starter  ^-(json (pairs:enjs:format ~[['ops' [%o ~]]]))
@@ -459,6 +472,12 @@
   ?:  =('reins-track' op)    (do-reins-track jon)
   ?:  =('set-host-billing' op)  (do-set-host-billing jon)
   ?:  =('topup-lock' op)     (do-topup-lock jon)
+  ?:  =('set-auto-billing' op)     (do-set-auto-billing jon)
+  ?:  =('auto-billing-begin' op)   (do-auto-billing-begin jon)
+  ?:  =('auto-billing-finish' op)  (do-auto-billing-finish jon)
+  ?:  =('auto-billing-skip' op)    (do-auto-billing-skip jon)
+  ?:  =('auto-billing-pause' op)   (do-auto-billing-pause jon)
+  ?:  =('auto-billing-resume' op)  (do-auto-billing-resume jon)
   (refuse op 'unknown op' '')
 ::  +refuse: a refusal that leaves the writer standing
 ::
@@ -2317,13 +2336,18 @@
   =/  got  (de-op-vendor:arm jon)
   ?:  ?=(%| -.got)  (refuse 'set-vendor' p.got '')
   =/  txt=@t  ?~(p.got '' (scot %p u.p.got))
-  =/  doc=json  (pairs:enjs:format ~[['ship' s+txt]])
+  =/  overridden=?
+    ?:  (gb:arm jon 'reset')  |
+    ?~  p.got  &
+    !=(default-vendor:arm u.p.got)
+  =/  doc=json
+    (pairs:enjs:format ~[['ship' s+txt] ['overridden' b+overridden]])
   ;<  cur=json  bind:m  (read-json (rf 0 / %'vendor.json'))
   ?:  =(cur doc)  (note-then-no 'set-vendor' 'unchanged' txt)
   ;<  ~  bind:m  (over:io (rf 0 / %'vendor.json') [[/ %json] doc])
   ::  the keys held so far are the old vendor's, and are stamped so; its
   ::  lease, and a drop's mark against it, go, since neither works here
-  =/  old=@t  (gs:arm cur 'ship')
+  =/  old=@t  (resolve-vendor-cord:arm cur)
   ;<  keys=json  bind:m  (read-json (rf 0 / %'keys.json'))
   =/  km=(map @t json)  ?:(?=([%o *] keys) p.keys ~)
   =/  stamped=(map @t json)
@@ -2347,6 +2371,9 @@
     (over:io (rf 0 / %'client.json') [[/ %json] (pairs:enjs:format ~[['ops' [%o kept]]])])
   ;<  ~  bind:m  (over:io (rf 0 / %'lease.json') [[/ %json] [%o ~]])
   ;<  ~  bind:m  (over:io (rf 0 / %'view.json') [[/ %json] [%o ~]])
+  ;<  ~  bind:m
+    ?:  =(old txt)  (pure:(fiber:fiber:nexus ,~) ~)
+    (pause-auto-billing-if-active 'vendor changed; review and resume automated billing')
   ;<  ~  bind:m  write-app-inference
   ;<  ~  bind:m  (note 'set-vendor' & '' txt --0)
   (pure:m &)
@@ -2367,10 +2394,11 @@
   ::  whose source vendor no longer matches vendor.json
   =/  src-v=@t  (gs:arm jon 'vendor')
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
-  ?:  &(!=('' src-v) !=(src-v (gs:arm vj 'ship')))
+  =/  vcur=@t  (resolve-vendor-cord:arm vj)
+  ?:  &(!=('' src-v) !=(src-v vcur))
     (pure:m |)
   =/  kj=json  (en-held:arm k)
-  =?  kj  ?=([%o *] kj)  [%o (~(put by p.kj) 'vendor' s+(gs:arm vj 'ship'))]
+  =?  kj  ?=([%o *] kj)  [%o (~(put by p.kj) 'vendor' s+vcur)]
   ;<  ~  bind:m
     (over:io (rf 0 / %'keys.json') [[/ %json] [%o (~(put by km) id.k kj)]])
   ::  the audit row names the key id, never the secret
@@ -2403,7 +2431,7 @@
   ?:  ?=(%| -.got)  (refuse 'store-view' p.got '')
   =/  src-v=@t  (gs:arm jon 'vendor')
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
-  ?:  &(!=('' src-v) !=(src-v (gs:arm vj 'ship')))
+  ?:  &(!=('' src-v) !=(src-v (resolve-vendor-cord:arm vj)))
     (pure:m |)
   ;<  old=json  bind:m  (read-json (rf 0 / %'view.json'))
   ;<  now=@da  bind:m  get-time:io
@@ -2435,7 +2463,7 @@
   ^-  form:m
   =/  src-v=@t  (gs:arm jon 'vendor')
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
-  ?:  |(=('' src-v) !=(src-v (gs:arm vj 'ship')))
+  ?:  |(=('' src-v) !=(src-v (resolve-vendor-cord:arm vj)))
     (pure:m |)
   =/  got  (de-pushed-checkout:arm (gj:arm jon 'checkout'))
   ?~  got  (pure:m |)
@@ -2515,7 +2543,7 @@
   ?:  ?=(%| -.got)  (refuse 'store-lease' p.got '')
   =/  src-v=@t  (gs:arm jon 'vendor')
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
-  ?:  &(!=('' src-v) !=(src-v (gs:arm vj 'ship')))
+  ?:  &(!=('' src-v) !=(src-v (resolve-vendor-cord:arm vj)))
     (pure:m |)
   ;<  cur=json  bind:m  (read-json (rf 0 / %'lease.json'))
   ::  a drop leaves a mark here. The vendor's view still carries the
@@ -2577,7 +2605,7 @@
     ?^  vendor.n
       (prod-client-at 0 (pairs:enjs:format ~[['peek' b+&] ['op' b+&]]))
     ;<  vj=json  bind:(fiber:fiber:nexus ,~)  (read-json (rf 0 / %'vendor.json'))
-    =/  vtxt=@t  (gs:arm vj 'ship')
+    =/  vtxt=@t  (resolve-vendor-cord:arm vj)
     ?:  =('' vtxt)  (pure:(fiber:fiber:nexus ,~) ~)
     %-  prod-client-at
     [0 (pairs:enjs:format ~[['peek' b+&] ['op' b+&] ['abort' b+&] ['vendor' s+vtxt]])]
@@ -2619,8 +2647,8 @@
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
-  =/  txt=@t  (gs:arm vj 'ship')
-  ;<  ~  bind:m  (over:io (rf 0 / %'vendor.json') [[/ %json] vendor-starter])
+  =/  txt=@t  (resolve-vendor-cord:arm vj)
+  ;<  ~  bind:m  (over:io (rf 0 / %'vendor.json') [[/ %json] vendor-cleared])
   ;<  ~  bind:m  (over:io (rf 0 / %'keys.json') [[/ %json] [%o ~]])
   ;<  ~  bind:m  (over:io (rf 0 / %'lease.json') [[/ %json] [%o ~]])
   ;<  ~  bind:m  (over:io (rf 0 / %'view.json') [[/ %json] [%o ~]])
@@ -2631,6 +2659,7 @@
     (skim ~(tap by om) |=([n=@t j=json] !=('' (gs:arm j 'vendor'))))
   =/  doc=json  (pairs:enjs:format ~[['ops' [%o (malt kept)]]])
   ;<  ~  bind:m  (over:io (rf 0 / %'client.json') [[/ %json] doc])
+  ;<  ~  bind:m  (pause-auto-billing-if-active 'account deleted; automated billing paused')
   ;<  ~  bind:m  (note 'forget-vendor' & '' txt --0)
   ;<  ~  bind:m  write-app-inference
   (pure:m &)
@@ -3127,7 +3156,7 @@
   ::  and wake the client. Anyone else's nudge is ignored with no row.
   ?:  =('nudge' (gs:arm jon 'op'))
     ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
-    ?.  =(`src (slaw %p (gs:arm vj 'ship')))  (pure:m ~)
+    ?.  =(`src (resolve-vendor:arm vj))  (pure:m ~)
     =/  chk=json  (gj:arm jon 'checkout')
     =/  valid=?  ?=(^ (de-pushed-checkout:arm chk))
     ;<  ~  bind:m
@@ -3989,6 +4018,9 @@
     ;<  now=@da  bind:m  get-time:io
     ;<  ~  bind:m  (tick-views (turn all |=([a=account:arm n=@ud] ship.a)) now)
     tick-wait
+  ?:  (gb:arm jon 'autobill')
+    ;<  *  bind:m  (execute-auto-billing 0 |)
+    tick-wait
   ;<  ~  bind:m  (cancel-timer:io /tick)
   (tick-round &)
 ::  +tick-one-lease: one account's lease once money moved: a lease read
@@ -4038,6 +4070,7 @@
   ;<  ~  bind:m
     (poke-writer 0 (pairs:enjs:format ~[['op' s+'expire-tombstones']]))
   ;<  ~  bind:m  (tick-reins now)
+  ;<  *  bind:m  (execute-auto-billing 0 |)
   (tick-compact ships)
 ::  +tick-leases: on the timer, a lease read under nine minutes ago is
 ::  left alone, so a pass right after a lease op does not call the
@@ -4125,16 +4158,17 @@
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  skip-del=?  |
+  =/  hello-for=(unit @p)  ~
   |-
   ;<  began=@da  bind:m  get-time:io
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
-  =/  vendor=(unit @p)  (slaw %p (gs:arm vj 'ship'))
+  =/  vendor=(unit @p)  (resolve-vendor:arm vj)
   ?~  vendor
     ::  a delete op names its vendor itself: it is sent, and its answer
     ::  read, whether or not this ship still has a vendor
     ;<  del=[queued=? aborted=?]  bind:m  (client-deletes began)
     ;<  after=(unit @p)  bind:m  (vendor-of 0)
-    ?.  =(vendor after)  $(skip-del |)
+    ?.  =(vendor after)  $(skip-del |, hello-for ~)
     ::  a ship with no vendor waits, but not forever: the prod that
     ::  named a vendor can land before the writer has written it down,
     ::  and then only a second look finds it. A delete op still queued
@@ -4143,12 +4177,29 @@
     ;<  ~  bind:m  (set-timer:io /idle (add now ?:(queued.del ~m1 ~m5)))
     ;<  *  bind:m  (take-wake /idle)
     ;<  ~  bind:m  (cancel-timer:io /idle)
-    $(skip-del |)
+    $(skip-del |, hello-for ~)
+  ::  on first pass for a vendor whose view has never been fetched (e.g.
+  ::  a fresh install using the default ~nisfeb), fire one non-blocking
+  ::  hello so the vendor opens our account automatically
+  ;<  next-hello=(unit @p)  bind:m
+    ?:  =(hello-for vendor)  (pure:(fiber:fiber:nexus ,(unit @p)) hello-for)
+    ;<  vj0=json  bind:(fiber:fiber:nexus ,(unit @p))  (read-json (rf 0 / %'view.json'))
+    ?:  &(?=(^ (gt:arm vj0 'fetched')) =((scot %p u.vendor) (gs:arm vj0 'vendor')))
+      (pure:(fiber:fiber:nexus ,(unit @p)) vendor)
+    ;<  our=@p  bind:(fiber:fiber:nexus ,(unit @p))  get-our:io
+    ;<  ~  bind:(fiber:fiber:nexus ,(unit @p))
+      ?:  =(u.vendor our)
+        ;<  *  bind:(fiber:fiber:nexus ,~)  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] (en-inbox:arm [%hello ~])])
+        (pure:(fiber:fiber:nexus ,~) ~)
+      ;<  ws=[w=wire tw=wire]  bind:(fiber:fiber:nexus ,~)
+        (remote-poke-fire u.vendor [%& armillary-instance:arm %'inbox.sig'] (en-inbox:arm [%hello ~]))
+      (cancel-timer:io tw.ws)
+    (pure:(fiber:fiber:nexus ,(unit @p)) vendor)
   ::  service the active vendor BEFORE pending deletes so a dead vendor
   ::  with a queued delete-account never stalls the current vendor
   ;<  ~  bind:m  (client-pass u.vendor)
   ;<  after=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(vendor after)  $(skip-del |)
+  ?.  =(vendor after)  $(skip-del |, hello-for next-hello)
   ::  after an abort wakes us out of a dead-vendor delete wait, skip
   ::  re-entering client-deletes on that single immediate follow-up pass
   ::  so we finish servicing the active vendor and wait on /tick instead
@@ -4158,15 +4209,15 @@
     ;<  q=?  bind:(fiber:fiber:nexus ,[? ?])  has-delete-ops
     (pure:(fiber:fiber:nexus ,[? ?]) [q |])
   ;<  after2=(unit @p)  bind:m  (vendor-of 0)
-  ?.  =(vendor after2)  $(skip-del |)
+  ?.  =(vendor after2)  $(skip-del |, hello-for next-hello)
   ;<  fresh-op=?  bind:m  (has-unsent-ops began)
-  ?:  fresh-op  $(skip-del |)
-  ?:  aborted.del  $(skip-del &)
+  ?:  fresh-op  $(skip-del |, hello-for next-hello)
+  ?:  aborted.del  $(skip-del &, hello-for next-hello)
   ;<  now=@da  bind:m  get-time:io
   ;<  ~  bind:m  (set-timer:io /tick (add now ?:(queued.del ~m1 ~m5)))
   ;<  ~  bind:m  (take-fresh-prod began)
   ;<  ~  bind:m  (cancel-timer:io /tick)
-  $(skip-del |)
+  $(skip-del |, hello-for next-hello)
 ++  has-delete-ops
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
@@ -4547,7 +4598,7 @@
   ::  owner has named another since
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
   ;<  ~  bind:m
-    ?:  |((gb:arm row 'deleted') !=('' (gs:arm vj 'ship')))  (pure:(fiber:fiber:nexus ,~) ~)
+    ?:  |((gb:arm row 'deleted') !=('' (resolve-vendor-cord:arm vj)))  (pure:(fiber:fiber:nexus ,~) ~)
     (poke-writer 0 (pairs:enjs:format ~[['op' s+'set-vendor'] ['ship' s+(gs:arm row 'vendor')]]))
   (poke-writer 0 (pairs:enjs:format ~[['op' s+'drop-op'] ['nonce' s+n]]))
 ::  +send-op: one op into the vendor's inbox. Our own ship is poked
@@ -4635,7 +4686,16 @@
   =/  done=(list @t)
     ?.  ?=([%o *] checkouts.u.v)  ~
     (skim ~(tap in ~(key by p.checkouts.u.v)) |=(n=@t (~(has by om) n)))
-  (drop-ops done)
+  ;<  ~  bind:m  (drop-ops done)
+  ::  prod tick.sig for automated billing only when at least one rule is
+  ::  enabled and unpaused, keeping idle ships completely quiet
+  ;<  abj=json  bind:m  (read-json (rf 0 / %'auto-billing.json'))
+  =/  abcfg=auto-billing-config:arm  (de-auto-billing-config-stored:arm abj)
+  ?.  |(enabled.topup.abcfg enabled.replenish.abcfg)  (pure:m ~)
+  ;<  absj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  abst=auto-billing-state:arm  (de-auto-billing-state:arm absj)
+  ?:  |(paused.abst !=('' pending-idem.abst))  (pure:m ~)
+  (prod-tick-autobill 0)
 ::  +take-pending: a key the vendor minted for us. We store the secret,
 ::  tell the vendor we have it so it clears the view, and drop the op.
 ::
@@ -4994,6 +5054,16 @@
     (own (serve-set-host-billing eyre-id jon))
   ?:  &(=('DELETE' meth) ?=([%api %'host-billing' ~] suffix))
     (own (serve-drop-host-billing eyre-id))
+  ?:  &(=('GET' meth) ?=([%api %'auto-billing' ~] suffix))
+    (own (serve-auto-billing eyre-id))
+  ?:  &(=('PUT' meth) ?=([%api %'auto-billing' ~] suffix))
+    (own (serve-set-auto-billing eyre-id jon))
+  ?:  &(=('POST' meth) ?=([%api %'auto-billing' %pause ~] suffix))
+    (own (serve-pause-auto-billing eyre-id jon))
+  ?:  &(=('POST' meth) ?=([%api %'auto-billing' %resume ~] suffix))
+    (own (serve-resume-auto-billing eyre-id))
+  ?:  &(=('POST' meth) ?=([%api %'auto-billing' %run ~] suffix))
+    (own (serve-run-auto-billing eyre-id jon))
   ?:  &(=('PUT' meth) ?=([%api %vendor ~] suffix))       (own (serve-set-vendor eyre-id jon))
   ?:  &(=('GET' meth) ?=([%api %keys ~] suffix))         (own (serve-my-keys eyre-id))
   ?:  &(=('POST' meth) ?=([%api %keys ~] suffix))        (own (serve-my-mint eyre-id jon))
@@ -6094,6 +6164,14 @@
   %:  send-dart:io  %node  wir  (rf 1 / %'tick.sig')
     %poke  [[/ %json] (pairs:enjs:format ~[['lease' s+(scot %p who)]])]
   ==
+++  prod-tick-autobill
+  |=  up=@ud
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  wir=wire  bind:m  (nonce:io /prod-tick)
+  %:  send-dart:io  %node  wir  (rf up / %'tick.sig')
+    %poke  [[/ %json] (pairs:enjs:format ~[['autobill' b+&]])]
+  ==
 ::  +serve-report: what the vendor made over a window. Every account's
 ::  ledger is walked once; the arithmetic is the lib's, so what the
 ::  page shows is what the unit tests check.
@@ -6625,7 +6703,7 @@
   =/  m  (fiber:fiber:nexus ,(unit @p))
   ^-  form:m
   ;<  vj=json  bind:m  (read-json (rf up / %'vendor.json'))
-  (pure:m (slaw %p (gs:arm vj 'ship')))
+  (pure:m (resolve-vendor:arm vj))
 ::  +prod-client: wake the client fiber. The payload says why; what to
 ::  send is already in client.json. The ack is never taken: a client
 ::  busy on a vendor that does not answer holds the poke for up to
@@ -6670,7 +6748,7 @@
   ^-  form:m
   ;<  keys=json  bind:m  (read-json (rf up / %'keys.json'))
   ;<  vj=json  bind:m  (read-json (rf up / %'vendor.json'))
-  =/  vendor=@t  (gs:arm vj 'ship')
+  =/  vendor=@t  (resolve-vendor-cord:arm vj)
   =/  km=(map @t json)  ?:(?=([%o *] keys) p.keys ~)
   ::  only the keys of the vendor this ship buys from now; a key with no
   ::  vendor is from before keys named theirs, when there was only one
@@ -6707,18 +6785,26 @@
   ;<  free=?  bind:m  (free-here 1)
   ;<  hbj=json  bind:m  (read-json (rf 1 / %'host-billing.json'))
   =/  hb=host-billing:arm  (de-host-billing-stored:arm hbj)
-  =.  base  (~(put by base) 'vendor' s+(gs:arm vj 'ship'))
+  ;<  abj=json  bind:m  (read-json (rf 1 / %'auto-billing.json'))
+  =/  abcfg=auto-billing-config:arm  (de-auto-billing-config-stored:arm abj)
+  ;<  absj=json  bind:m  (read-json (rf 1 / %'auto-billing-state.json'))
+  =/  abst=auto-billing-state:arm  (de-auto-billing-state:arm absj)
+  =/  vtxt=@t  (resolve-vendor-cord:arm vj)
+  =.  base  (~(put by base) 'vendor' s+vtxt)
+  =.  base  (~(put by base) 'default_vendor' s+default-vendor-cord:arm)
+  =.  base  (~(put by base) 'vendor_is_default' b+(vendor-is-default:arm vj))
   =.  base  (~(put by base) 'self' s+(scot %p our))
   =.  base  (~(put by base) 'free' b+free)
   =.  base  (~(put by base) 'stale' (en-num:arm stale))
   =.  base  (~(put by base) 'host_billing' (en-host-billing-summary:arm hb))
+  =.  base  (~(put by base) 'auto_billing' (en-auto-billing-summary:arm abcfg abst))
   ::  ?history=1 is the Data view's: the whole ledger and the daily
   ::  series, read from the vendor now, since the status a pass reads
   ::  carries neither. A vendor from before history.json leaves the
   ::  answer as stored, which is its whole view.
   ?.  =('1' (fall (get-key:kv:html-utils 'history' args) ''))
     (send-json eyre-id 200 [%o base])
-  =/  vendor=(unit @p)  (slaw %p (gs:arm vj 'ship'))
+  =/  vendor=(unit @p)  (resolve-vendor:arm vj)
   ?:  |(?=(~ vendor) =(u.vendor our))  (send-json eyre-id 200 [%o base])
   =/  road=road:tarball
     [%& %& (weld armillary-instance:arm (acct-dir our)) %'history.json']
@@ -6780,7 +6866,7 @@
       (poke-writer 1 (pairs:enjs:format ~[['op' s+'drop-op'] ['nonce' s+i.undo]]))
     $(undo t.undo)
   ;<  ~  bind:m
-    (poke-writer 1 (pairs:enjs:format ~[['op' s+'set-vendor'] ['ship' s+txt]]))
+    (poke-writer 1 (pairs:enjs:format ~[['op' s+'set-vendor'] ['ship' s+txt] ['reset' b+(gb:arm jon 'reset')]]))
   ;<  ~  bind:m
     ?~  p.got  (pure:(fiber:fiber:nexus ,~) ~)
     ;<  n=@t  bind:(fiber:fiber:nexus ,~)  fresh-nonce
@@ -6792,7 +6878,15 @@
   ::  interrupts a wait still aimed at an old vendor.
   ;<  ~  bind:m  (nap ~s1)
   ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+txt]]))
-  (send-json eyre-id 200 (pairs:enjs:format ~[['ship' s+txt] ['ok' b+&]]))
+  =/  is-def=?
+    &(?=(^ p.got) =(default-vendor:arm u.p.got))
+  %^  send-json  eyre-id  200
+  %-  pairs:enjs:format
+  :~  ['ship' s+txt]
+      ['default_vendor' s+default-vendor-cord:arm]
+      ['vendor_is_default' b+is-def]
+      ['ok' b+&]
+  ==
 ::  +serve-my-keys: the keys this ship holds, never their secrets
 ::
 ++  serve-my-keys
@@ -7039,7 +7133,7 @@
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ;<  vj=json  bind:m  (read-json (rf 1 / %'vendor.json'))
-  ?:  =('' (gs:arm vj 'ship'))  (pure:m ~)
+  ?:  =('' (resolve-vendor-cord:arm vj))  (pure:m ~)
   ?:  =(0 left)  (pure:m ~)
   ;<  ~  bind:m  (nap (div ~s1 4))
   (await-forgotten (dec left))
@@ -8654,6 +8748,7 @@
     =/  doc=json  (en-host-billing-full:arm empty-host-billing:arm)
     ?:  =(curj doc)  (note-then-no 'set-host-billing' 'unchanged' '')
     ;<  ~  bind:m  (over:io (rf 0 / %'host-billing.json') [[/ %json] doc])
+    ;<  ~  bind:m  (pause-auto-billing-if-active 'host billing unlinked; link a stored card and resume')
     ;<  ~  bind:m  (note 'set-host-billing' & 'cleared' '' --0)
     (pure:m &)
   =/  incoming=json  (gj:arm jon 'doc')
@@ -8720,10 +8815,22 @@
   ;<  free=?  bind:m  (free-here 1)
   ;<  hbj=json  bind:m  (read-json (rf 1 / %'host-billing.json'))
   =/  hb=host-billing:arm  (de-host-billing-stored:arm hbj)
+  ;<  abj=json  bind:m  (read-json (rf 1 / %'auto-billing.json'))
+  =/  abcfg=auto-billing-config:arm  (de-auto-billing-config-stored:arm abj)
+  ;<  absj=json  bind:m  (read-json (rf 1 / %'auto-billing-state.json'))
+  =/  abst=auto-billing-state:arm  (de-auto-billing-state:arm absj)
   ;<  s=settings:arm  bind:m  (settings-of 1)
-  =/  vtxt=@t  (gs:arm vj 'ship')
+  =/  vtxt=@t  (resolve-vendor-cord:arm vj)
   =/  min-t=@ud  ?:(=(vtxt (scot %p our)) min-topup.s 0)
-  (send-json eyre-id 200 (usage-summary:arm our vtxt free doc hb min-t now))
+  =/  sum=json  (usage-summary:arm our vtxt free doc hb min-t now)
+  =/  out=json
+    ?.  ?=([%o *] sum)  sum
+    :-  %o
+    %-  ~(gas by p.sum)
+    :~  ['vendor_is_default' b+(vendor-is-default:arm vj)]
+        ['auto_billing' (en-auto-billing-summary:arm abcfg abst)]
+    ==
+  (send-json eyre-id 200 out)
 ::  +serve-topup: in-situ token top-up endpoint. Charges the linked
 ::  Infinitum Systems stored card when available; falls back to Stripe
 ::  Checkout (or BTCPay) otherwise, never risking a double charge on
@@ -8975,22 +9082,25 @@
   (pure:m |)
 ++  acquire-topup-lock
   |=  [n=@t amount=@ud idem=@t]
+  (acquire-topup-lock-at 1 n amount idem)
+++  acquire-topup-lock-at
+  |=  [up=@ud n=@t amount=@ud idem=@t]
   =/  m  (fiber:fiber:nexus ,(each ~ [code=@ud why=@t]))
   ^-  form:m
   ;<  ~  bind:m
-    %+  poke-writer  1
+    %+  poke-writer  up
     %-  pairs:enjs:format
     :~  ['op' s+'topup-lock']
         ['nonce' s+n]
         ['amount' (en-num:arm amount)]
         ['idem' s+idem]
     ==
-  (await-topup-lock n idem 30)
-++  await-topup-lock
-  |=  [n=@t idem=@t left=@ud]
+  (await-topup-lock-at up n idem 30)
+++  await-topup-lock-at
+  |=  [up=@ud n=@t idem=@t left=@ud]
   =/  m  (fiber:fiber:nexus ,(each ~ [code=@ud why=@t]))
   ^-  form:m
-  ;<  doc=json  bind:m  (read-json (rf 1 / %'topup-lock.json'))
+  ;<  doc=json  bind:m  (read-json (rf up / %'topup-lock.json'))
   =/  gj=json  (gj:arm doc 'grants')
   =/  verdict=json  (gj:arm gj n)
   ?:  ?=([%o *] verdict)
@@ -8999,15 +9109,18 @@
     =/  why=@t  (gs:arm verdict 'why')
     (pure:m [%| ?:((gth code 0) code 409) ?:(=('' why) 'a stored-card top-up is already in progress' why)])
   ?:  =(0 left)
-    ;<  ~  bind:m  (release-topup-lock n idem |)
+    ;<  ~  bind:m  (release-topup-lock-at up n idem |)
     (pure:m [%| 503 'busy: try again'])
   ;<  ~  bind:m  (nap (div ~s1 10))
-  (await-topup-lock n idem (dec left))
+  (await-topup-lock-at up n idem (dec left))
 ++  release-topup-lock
   |=  [n=@t idem=@t rel-budget=?]
+  (release-topup-lock-at 1 n idem rel-budget)
+++  release-topup-lock-at
+  |=  [up=@ud n=@t idem=@t rel-budget=?]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  %+  poke-writer  1
+  %+  poke-writer  up
   %-  pairs:enjs:format
   :~  ['op' s+'topup-lock']
       ['nonce' s+n]
@@ -9015,4 +9128,441 @@
       ['release' b+&]
       ['release_budget' b+rel-budget]
   ==
+::  ==  automated billing (auto top-up and scheduled replenishment)
+::
+++  pause-auto-billing-if-active
+  |=  reason=@t
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  cfgj=json  bind:m  (read-json (rf 0 / %'auto-billing.json'))
+  =/  cfg=auto-billing-config:arm  (de-auto-billing-config-stored:arm cfgj)
+  ?.  |(enabled.topup.cfg enabled.replenish.cfg)  (pure:m ~)
+  ;<  stj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  =/  next=auto-billing-state:arm  (apply-auto-billing-pause:arm st reason)
+  (over:io (rf 0 / %'auto-billing-state.json') [[/ %json] (en-auto-billing-state:arm next)])
+++  do-set-auto-billing
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  ;<  oldj=json  bind:m  (read-json (rf 0 / %'auto-billing.json'))
+  =/  old=auto-billing-config:arm  (de-auto-billing-config-stored:arm oldj)
+  =/  incoming=json  (gj:arm jon 'doc')
+  =/  got  (de-auto-billing-config:arm incoming old)
+  ?:  ?=(%| -.got)  (refuse 'set-auto-billing' p.got '')
+  ;<  stj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  ;<  now=@da  bind:m  get-time:io
+  =/  next-st=auto-billing-state:arm
+    (apply-auto-billing-config:arm old p.got st (gb:arm jon 'charge_now') (gb:arm jon 'resume') now)
+  =/  cfg-doc=json  (en-auto-billing-config:arm p.got)
+  =/  st-doc=json   (en-auto-billing-state:arm next-st)
+  ?:  &(=(oldj cfg-doc) =(stj st-doc))
+    (note-then-no 'set-auto-billing' 'unchanged' '')
+  ;<  ~  bind:m  (over:io (rf 0 / %'auto-billing.json') [[/ %json] cfg-doc])
+  ;<  ~  bind:m  (over:io (rf 0 / %'auto-billing-state.json') [[/ %json] st-doc])
+  ;<  ~  bind:m  (note 'set-auto-billing' & '' '' --0)
+  (pure:m &)
+++  do-auto-billing-begin
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  =/  kr=@t  (gs:arm jon 'kind')
+  =/  kind=auto-charge-kind:arm  ?:(=('replenish' kr) %replenish %auto-topup)
+  =/  amt=@ud  (gn:arm jon 'amount')
+  =/  idem=@t  (gs:arm jon 'idem')
+  =/  vendor=@t  (gs:arm jon 'vendor')
+  ?:  =('' idem)  (pure:m |)
+  ;<  stj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  ;<  now=@da  bind:m  get-time:io
+  =/  next=auto-billing-state:arm
+    (apply-auto-billing-begin:arm st kind amt idem vendor now)
+  ;<  ~  bind:m  (over:io (rf 0 / %'auto-billing-state.json') [[/ %json] (en-auto-billing-state:arm next)])
+  (pure:m &)
+++  do-auto-billing-skip
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  =/  reason=@t  (gs:arm jon 'reason')
+  =/  nxt=(unit @da)  (gt:arm jon 'next_at')
+  ?~  nxt  (pure:m |)
+  ;<  stj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  ;<  now=@da  bind:m  get-time:io
+  =/  next=auto-billing-state:arm
+    (apply-auto-billing-skip:arm st reason u.nxt now)
+  ;<  ~  bind:m  (over:io (rf 0 / %'auto-billing-state.json') [[/ %json] (en-auto-billing-state:arm next)])
+  (pure:m &)
+++  do-auto-billing-pause
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  =/  reason=@t
+    =/  r=@t  (trim-cord:arm (gs:arm jon 'reason'))
+    ?:(=('' r) 'paused by owner' r)
+  ;<  stj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  =/  next=auto-billing-state:arm  (apply-auto-billing-pause:arm st reason)
+  =/  doc=json  (en-auto-billing-state:arm next)
+  ?:  =(stj doc)  (note-then-no 'auto-billing-pause' 'unchanged' '')
+  ;<  ~  bind:m  (over:io (rf 0 / %'auto-billing-state.json') [[/ %json] doc])
+  ;<  ~  bind:m  (note 'auto-billing-pause' & reason '' --0)
+  (pure:m &)
+++  do-auto-billing-resume
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  ;<  stj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  =/  next=auto-billing-state:arm  (apply-auto-billing-resume:arm st)
+  =/  doc=json  (en-auto-billing-state:arm next)
+  ?:  =(stj doc)  (note-then-no 'auto-billing-resume' 'unchanged' '')
+  ;<  ~  bind:m  (over:io (rf 0 / %'auto-billing-state.json') [[/ %json] doc])
+  ;<  ~  bind:m  (note 'auto-billing-resume' & 'resumed' '' --0)
+  (pure:m &)
+++  do-auto-billing-finish
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  =/  kr=@t  (gs:arm jon 'kind')
+  =/  kind=auto-charge-kind:arm  ?:(=('replenish' kr) %replenish %auto-topup)
+  =/  amt=@ud  (gn:arm jon 'amount')
+  =/  idem=@t  (gs:arm jon 'idem')
+  =/  vendor=@t  (gs:arm jon 'vendor')
+  =/  ot=@t  (gs:arm jon 'outcome')
+  =/  out=stored-card-outcome:arm
+    ?:  =('paid' ot)       [%paid (gs:arm jon 'charge_id') (gn:arm jon 'credited')]
+    ?:  =('pending' ot)    [%pending (gs:arm jon 'msg')]
+    ?:  =('action' ot)     [%action (gs:arm jon 'url') (gs:arm jon 'msg')]
+    ?:  =('fallback' ot)   [%fallback (gs:arm jon 'msg')]
+    [%refused (gn:arm jon 'status') (gs:arm jon 'msg') (gb:arm jon 'ambiguous')]
+  ;<  cfgj=json  bind:m  (read-json (rf 0 / %'auto-billing.json'))
+  =/  cfg=auto-billing-config:arm  (de-auto-billing-config-stored:arm cfgj)
+  ;<  stj=json  bind:m  (read-json (rf 0 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  ;<  now=@da  bind:m  get-time:io
+  =/  next=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg st kind amt idem vendor out now)
+  ;<  ~  bind:m  (over:io (rf 0 / %'auto-billing-state.json') [[/ %json] (en-auto-billing-state:arm next)])
+  (pure:m &)
+++  outcome-to-op
+  |=  [kind=auto-charge-kind:arm amt=@ud idem=@t vendor=@t out=stored-card-outcome:arm]
+  ^-  json
+  =/  base=(list [@t json])
+    :~  ['op' s+'auto-billing-finish']
+        ['kind' s+`@t`kind]
+        ['amount' (en-num:arm amt)]
+        ['idem' s+idem]
+        ['vendor' s+vendor]
+    ==
+  %-  pairs:enjs:format
+  %+  weld  base
+  ?-    -.out
+      %paid
+    ~[['outcome' s+'paid'] ['charge_id' s+charge-id.out] ['credited' (en-num:arm credited.out)]]
+      %pending
+    ~[['outcome' s+'pending'] ['msg' s+msg.out]]
+      %action
+    ~[['outcome' s+'action'] ['url' s+url.out] ['msg' s+msg.out]]
+      %fallback
+    ~[['outcome' s+'fallback'] ['msg' s+msg.out]]
+      %refused
+    ~[['outcome' s+'refused'] ['status' (en-num:arm status.out)] ['msg' s+msg.out] ['ambiguous' b+ambiguous.out]]
+  ==
+++  en-outcome-json
+  |=  out=stored-card-outcome:arm
+  ^-  json
+  ?-    -.out
+      %paid
+    %-  pairs:enjs:format
+    :~  ['status' s+'paid']
+        ['charge_id' s+charge-id.out]
+        ['credited' (en-num:arm credited.out)]
+        ['ambiguous' b+|]
+    ==
+      %pending
+    %-  pairs:enjs:format
+    :~  ['status' s+'pending']
+        ['message' s+msg.out]
+        ['ambiguous' b+&]
+    ==
+      %action
+    %-  pairs:enjs:format
+    :~  ['status' s+'requires_action']
+        ['url' s+url.out]
+        ['message' s+msg.out]
+        ['ambiguous' b+&]
+    ==
+      %fallback
+    %-  pairs:enjs:format
+    :~  ['status' s+'fallback']
+        ['message' s+msg.out]
+        ['ambiguous' b+|]
+    ==
+      %refused
+    %-  pairs:enjs:format
+    :~  ['status' s+'refused']
+        ['code' (en-num:arm status.out)]
+        ['message' s+msg.out]
+        ['ambiguous' b+ambiguous.out]
+    ==
+  ==
+::  +execute-auto-billing: evaluate and optionally run at most one
+::  automated top-up or scheduled replenishment charge. Shared between
+::  tick.sig (up=0) and POST /api/auto-billing/run (up=1), serialized by
+::  the same /topup-lock.json and rolling 24h /topup-budget.json used by
+::  manual stored-card top-ups.
+::
+++  execute-auto-billing
+  |=  [up=@ud dry-run=?]
+  =/  m  (fiber:fiber:nexus ,json)
+  ^-  form:m
+  ;<  cfgj=json  bind:m  (read-json (rf up / %'auto-billing.json'))
+  =/  cfg=auto-billing-config:arm  (de-auto-billing-config-stored:arm cfgj)
+  ;<  stj=json  bind:m  (read-json (rf up / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  ;<  vj=json  bind:m  (read-json (rf up / %'vendor.json'))
+  =/  vtxt=@t  (resolve-vendor-cord:arm vj)
+  ;<  free=?  bind:m  (free-here up)
+  ;<  view=json  bind:m  (read-json (rf up / %'view.json'))
+  ;<  hbj=json  bind:m  (read-json (rf up / %'host-billing.json'))
+  =/  hb=host-billing:arm  (de-host-billing-stored:arm hbj)
+  ;<  s=settings:arm  bind:m  (settings-of up)
+  ;<  now=@da  bind:m  get-time:io
+  =/  dec=auto-decision:arm
+    (eval-auto-billing:arm cfg st vtxt free view hb ?=(%stub mode.s) now)
+  ?:  dry-run
+    %-  pure:m
+    %-  pairs:enjs:format
+    :~  ['ran' b+|]
+        ['dry_run' b+&]
+        ['decision' (en-auto-decision:arm dec)]
+        ['state' (en-auto-billing-state:arm st)]
+    ==
+  ?-    -.dec
+      %none
+    %-  pure:m
+    %-  pairs:enjs:format
+    :~  ['ran' b+|]
+        ['decision' (en-auto-decision:arm dec)]
+        ['state' (en-auto-billing-state:arm st)]
+    ==
+      %skip-replenish
+    ;<  ~  bind:m
+      %+  poke-writer  up
+      %-  pairs:enjs:format
+      :~  ['op' s+'auto-billing-skip']
+          ['reason' s+reason.dec]
+          ['next_at' (en-time:arm next-at.dec)]
+      ==
+    =/  st-next=auto-billing-state:arm
+      (apply-auto-billing-skip:arm st reason.dec next-at.dec now)
+    %-  pure:m
+    %-  pairs:enjs:format
+    :~  ['ran' b+&]
+        ['skipped' b+&]
+        ['decision' (en-auto-decision:arm dec)]
+        ['state' (en-auto-billing-state:arm st-next)]
+    ==
+      %charge
+    ;<  lock-n=@t  bind:m  fresh-nonce
+    ;<  lock-got=(each ~ [code=@ud why=@t])  bind:m
+      (acquire-topup-lock-at up lock-n amount.dec idem.dec)
+    ?:  ?=(%| -.lock-got)
+      %-  pure:m
+      %-  pairs:enjs:format
+      :~  ['ran' b+|]
+          ['blocked' b+&]
+          ['code' (en-num:arm code.p.lock-got)]
+          ['error' s+why.p.lock-got]
+          ['decision' (en-auto-decision:arm dec)]
+          ['state' (en-auto-billing-state:arm st)]
+      ==
+    ::  double-checked lock: re-read state and config after lock grant
+    ;<  cfgj2=json  bind:m  (read-json (rf up / %'auto-billing.json'))
+    =/  cfg2=auto-billing-config:arm  (de-auto-billing-config-stored:arm cfgj2)
+    ;<  stj2=json  bind:m  (read-json (rf up / %'auto-billing-state.json'))
+    =/  st2=auto-billing-state:arm  (de-auto-billing-state:arm stj2)
+    ;<  vj2=json  bind:m  (read-json (rf up / %'vendor.json'))
+    =/  vtxt2=@t  (resolve-vendor-cord:arm vj2)
+    ;<  free2=?  bind:m  (free-here up)
+    ;<  view2=json  bind:m  (read-json (rf up / %'view.json'))
+    ;<  hbj2=json  bind:m  (read-json (rf up / %'host-billing.json'))
+    =/  hb2=host-billing:arm  (de-host-billing-stored:arm hbj2)
+    ;<  s2=settings:arm  bind:m  (settings-of up)
+    ;<  now2=@da  bind:m  get-time:io
+    =/  dec2=auto-decision:arm
+      (eval-auto-billing:arm cfg2 st2 vtxt2 free2 view2 hb2 ?=(%stub mode.s2) now2)
+    ?.  ?&  ?=(%charge -.dec2)
+            =(kind.dec2 kind.dec)
+            =(amount.dec2 amount.dec)
+            =(idem.dec2 idem.dec)
+            =(vtxt2 vtxt)
+        ==
+      ;<  ~  bind:m  (release-topup-lock-at up lock-n idem.dec &)
+      %-  pure:m
+      %-  pairs:enjs:format
+      :~  ['ran' b+|]
+          ['decision' (en-auto-decision:arm dec2)]
+          ['state' (en-auto-billing-state:arm st2)]
+      ==
+    ::  persist pending hold before sending HTTP request
+    ;<  ~  bind:m
+      %+  poke-writer  up
+      %-  pairs:enjs:format
+      :~  ['op' s+'auto-billing-begin']
+          ['kind' s+`@t`kind.dec2]
+          ['amount' (en-num:arm amount.dec2)]
+          ['idem' s+idem.dec2]
+          ['vendor' s+vtxt2]
+      ==
+    ;<  our=@p  bind:m  get-our:io
+    =/  payload=json
+      (en-auto-stored-card-req:arm our vtxt2 kind.dec2 amount.dec2 idem.dec2)
+    =/  heads=(list [@t @t])
+      :~  ['authorization' (rap 3 'Bearer ' token.hb2 ~)]
+          ['content-type' 'application/json']
+          ['idempotency-key' idem.dec2]
+      ==
+    ;<  res=[status=@ud body=@t]  bind:m
+      (fetch [%'POST' url.hb2 heads `(as-octs:mimes:html (en:json:html payload))])
+    =/  out=stored-card-outcome:arm
+      (parse-stored-card-resp:arm status.res body.res amount.dec2)
+    =/  rel-budget=?
+      ?|  ?=(%fallback -.out)
+          &(?=(%refused -.out) !ambiguous.out)
+      ==
+    ::  FIFO writer order: persist finish BEFORE releasing /topup-lock.json
+    ::  so no waiting fiber can observe stale state after lock release
+    ;<  ~  bind:m  (poke-writer up (outcome-to-op kind.dec2 amount.dec2 idem.dec2 vtxt2 out))
+    ;<  ~  bind:m  (release-topup-lock-at up lock-n idem.dec2 rel-budget)
+    =/  tag=@t  ?:(?=(%replenish kind.dec2) 'auto.replenish' 'auto.topup')
+    =/  ok-flag=?  |(?=(%paid -.out) ?=(%pending -.out))
+    =/  note-txt=@t
+      ?-  -.out
+        %paid      (clip-cord:arm (rap 3 (format-usd:arm (sun:si credited.out) |) ' ' charge-id.out ~) 200)
+        %pending   'pending'
+        %action    'requires_action'
+        %fallback  (clip-cord:arm msg.out 200)
+        %refused   (clip-cord:arm msg.out 200)
+      ==
+    ;<  ~  bind:m  (poke-note up tag ok-flag note-txt)
+    ;<  ~  bind:m
+      ?.  ok-flag  (pure:(fiber:fiber:nexus ,~) ~)
+      (prod-client-at up (pairs:enjs:format ~[['peek' b+&]]))
+    ;<  now3=@da  bind:m  get-time:io
+    =/  st-beg=auto-billing-state:arm
+      (apply-auto-billing-begin:arm st2 kind.dec2 amount.dec2 idem.dec2 vtxt2 now2)
+    =/  st-done=auto-billing-state:arm
+      (apply-auto-billing-result:arm cfg2 st-beg kind.dec2 amount.dec2 idem.dec2 vtxt2 out now3)
+    %-  pure:m
+    %-  pairs:enjs:format
+    :~  ['ran' b+&]
+        ['decision' (en-auto-decision:arm dec2)]
+        ['result' (en-outcome-json out)]
+        ['state' (en-auto-billing-state:arm st-done)]
+    ==
+  ==
+++  serve-auto-billing
+  |=  eyre-id=@ta
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  cfgj=json  bind:m  (read-json (rf 1 / %'auto-billing.json'))
+  =/  cfg=auto-billing-config:arm  (de-auto-billing-config-stored:arm cfgj)
+  ;<  stj=json  bind:m  (read-json (rf 1 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  ;<  vj=json  bind:m  (read-json (rf 1 / %'vendor.json'))
+  =/  vtxt=@t  (resolve-vendor-cord:arm vj)
+  ;<  free=?  bind:m  (free-here 1)
+  ;<  view=json  bind:m  (read-json (rf 1 / %'view.json'))
+  ;<  hbj=json  bind:m  (read-json (rf 1 / %'host-billing.json'))
+  =/  hb=host-billing:arm  (de-host-billing-stored:arm hbj)
+  ;<  s=settings:arm  bind:m  (settings-of 1)
+  ;<  now=@da  bind:m  get-time:io
+  =/  dec=auto-decision:arm
+    (eval-auto-billing:arm cfg st vtxt free view hb ?=(%stub mode.s) now)
+  %^  send-json  eyre-id  200
+  %-  pairs:enjs:format
+  :~  ['config' (en-auto-billing-config:arm cfg)]
+      ['state' (en-auto-billing-state:arm st)]
+      ['decision' (en-auto-decision:arm dec)]
+      ['host_billing' (en-host-billing-summary:arm hb)]
+      ['vendor' s+vtxt]
+      ['default_vendor' s+default-vendor-cord:arm]
+      ['vendor_is_default' b+(vendor-is-default:arm vj)]
+  ==
+++  serve-set-auto-billing
+  |=  [eyre-id=@ta jon=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  oldj=json  bind:m  (read-json (rf 1 / %'auto-billing.json'))
+  =/  old=auto-billing-config:arm  (de-auto-billing-config-stored:arm oldj)
+  =/  got  (de-auto-billing-config:arm jon old)
+  ?:  ?=(%| -.got)  (send-err eyre-id 400 p.got)
+  =/  charge-now=?  (gb:arm jon 'charge_now')
+  =/  resume=?      (gb:arm jon 'resume')
+  ;<  stj=json  bind:m  (read-json (rf 1 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  ;<  now=@da  bind:m  get-time:io
+  =/  next-st=auto-billing-state:arm
+    (apply-auto-billing-config:arm old p.got st charge-now resume now)
+  ;<  ~  bind:m
+    %+  poke-writer  1
+    %-  pairs:enjs:format
+    :~  ['op' s+'set-auto-billing']
+        ['doc' jon]
+        ['charge_now' b+charge-now]
+        ['resume' b+resume]
+    ==
+  ;<  ~  bind:m
+    ?.  |(enabled.topup.p.got enabled.replenish.p.got)  (pure:(fiber:fiber:nexus ,~) ~)
+    (prod-tick-autobill 1)
+  ;<  vj=json  bind:m  (read-json (rf 1 / %'vendor.json'))
+  =/  vtxt=@t  (resolve-vendor-cord:arm vj)
+  ;<  free=?  bind:m  (free-here 1)
+  ;<  view=json  bind:m  (read-json (rf 1 / %'view.json'))
+  ;<  hbj=json  bind:m  (read-json (rf 1 / %'host-billing.json'))
+  =/  hb=host-billing:arm  (de-host-billing-stored:arm hbj)
+  ;<  s=settings:arm  bind:m  (settings-of 1)
+  =/  dec=auto-decision:arm
+    (eval-auto-billing:arm p.got next-st vtxt free view hb ?=(%stub mode.s) now)
+  %^  send-json  eyre-id  200
+  %-  pairs:enjs:format
+  :~  ['ok' b+&]
+      ['config' (en-auto-billing-config:arm p.got)]
+      ['state' (en-auto-billing-state:arm next-st)]
+      ['decision' (en-auto-decision:arm dec)]
+  ==
+++  serve-pause-auto-billing
+  |=  [eyre-id=@ta jon=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  reason=@t
+    =/  r=@t  (trim-cord:arm (gs:arm jon 'reason'))
+    ?:(=('' r) 'paused by owner' r)
+  ;<  stj=json  bind:m  (read-json (rf 1 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  =/  next=auto-billing-state:arm  (apply-auto-billing-pause:arm st reason)
+  ;<  ~  bind:m
+    (poke-writer 1 (pairs:enjs:format ~[['op' s+'auto-billing-pause'] ['reason' s+reason]]))
+  (send-json eyre-id 200 (pairs:enjs:format ~[['ok' b+&] ['state' (en-auto-billing-state:arm next)]]))
+++  serve-resume-auto-billing
+  |=  eyre-id=@ta
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  stj=json  bind:m  (read-json (rf 1 / %'auto-billing-state.json'))
+  =/  st=auto-billing-state:arm  (de-auto-billing-state:arm stj)
+  =/  next=auto-billing-state:arm  (apply-auto-billing-resume:arm st)
+  ;<  ~  bind:m
+    (poke-writer 1 (pairs:enjs:format ~[['op' s+'auto-billing-resume']]))
+  ;<  ~  bind:m  (prod-tick-autobill 1)
+  (send-json eyre-id 200 (pairs:enjs:format ~[['ok' b+&] ['state' (en-auto-billing-state:arm next)]]))
+++  serve-run-auto-billing
+  |=  [eyre-id=@ta jon=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  dry=?  (gb:arm jon 'dry_run')
+  ;<  res=json  bind:m  (execute-auto-billing 1 dry)
+  (send-json eyre-id 200 res)
 --

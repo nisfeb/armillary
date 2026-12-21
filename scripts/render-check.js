@@ -316,4 +316,38 @@ is(emptyDecCat.indexOf('data-tier="decision"') > 0 && emptyDecCat.indexOf('tier-
 is(jsSrc.indexOf("api('/settings').then(function (st)") > 0 && jsSrc.indexOf('Tiers saved, but decision provider failed:') > 0,
   'saveSuggested fetches fresh settings before PUT and surfaces partial failure clearly');
 
+// default ~nisfeb provider, lenient @p input normalization, and automated billing UI
+is(r.normalizeShipInput('nisfeb') === '~nisfeb' && r.normalizeShipInput('  ~RICSUL-BILWYT ') === '~ricsul-bilwyt' && r.normalizeShipInput('') === '',
+  'normalizeShipInput trims, lowercases, and adds leading ~ when omitted');
+var vcDef = r.vendorCard({ vendor: '~nisfeb', default_vendor: '~nisfeb', vendor_is_default: true }, '~nisfeb');
+is(vcDef.indexOf('default</span>') > 0 && vcDef.indexOf('data-reset-vendor') < 0,
+  'vendorCard marks ~nisfeb as default and omits reset button');
+var vcCustom = r.vendorCard({ vendor: '~syx', default_vendor: '~nisfeb', vendor_is_default: false }, '~syx');
+is(vcCustom.indexOf('custom override') > 0 && vcCustom.indexOf('data-reset-vendor="1"') > 0 && vcCustom.indexOf('Use default (~nisfeb)') > 0,
+  'vendorCard shows custom override badge and reset button for alternative providers');
+var vcEmpty = r.vendorCard({ vendor: '', default_vendor: '~nisfeb', vendor_is_default: false }, '');
+is(vcEmpty.indexOf('data-reset-vendor="1"') > 0, 'vendorCard offers Use default when vendor is cleared');
+var abHtml = r.autoBillingCard({
+  config: {
+    auto_topup: { enabled: true, threshold_micro: 2000000, amount_micro: 10000000, cooldown_minutes: 60 },
+    replenish: { enabled: true, mode: 'top_to', interval: 'monthly', interval_days: 30, amount_micro: 25000000, pause_when_subscribed: true },
+    caps: { max_single_micro: 50000000, max_daily_micro: 100000000, max_daily_count: 3, max_monthly_micro: 500000000, max_monthly_count: 20, max_consecutive_failures: 3 },
+  },
+  state: {
+    paused: true, pause_reason: 'card requires 3DS confirmation', pending_idem: 'autotop_1_2_1000', pending_amount: 10000000,
+    action_url: 'https://checkout.stripe.com/3ds', next_replenish_at: '2027-01-20T00:00:00Z', last_outcome: 'requires_action',
+    history: [{ at: '2026-12-21T12:00:00Z', kind: 'auto-topup', amount: 10000000, status: 'paid', note: '$10.00' }],
+  },
+  decision: { action: 'none', reason: 'card requires 3DS confirmation' },
+  host_billing: { linked: true },
+}, { vendor: '~nisfeb', free: false });
+is(abHtml.indexOf('id="auto-billing-card"') > 0 && abHtml.indexOf('Paused') > 0 && abHtml.indexOf('https://checkout.stripe.com/3ds') > 0 && abHtml.indexOf('data-resume-autobill="1"') > 0 && abHtml.indexOf('autotop_1_2_1000') > 0,
+  'autoBillingCard renders paused banner, safe 3DS link, pending key, and resume button');
+var abXss = r.autoBillingCard({
+  state: { paused: true, pause_reason: 'x', action_url: 'javascript:alert(1)' },
+  host_billing: { linked: true },
+}, { vendor: '~nisfeb', free: false });
+is(abXss.indexOf('javascript:') < 0, 'autoBillingCard rejects non-http action URLs');
+is(r.autoBillingCard({}, { vendor: '~syx', free: true }) === '', 'autoBillingCard hides on free self-hosted ships');
+
 console.log('render-check ok');

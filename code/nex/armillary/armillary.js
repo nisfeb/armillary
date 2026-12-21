@@ -1230,15 +1230,110 @@
       '<p>Reins is installed on this ship (' + esc(sum) + '). Use your Reins models for this ship\'s own free inference with no API keys or per-token billing.</p>' +
       '<button data-use-reins="1">Use Reins models</button></div>';
   }
+  var DEFAULT_VENDOR = '~nisfeb';
+  function normalizeShipInput(raw) {
+    var s = String(raw === null || raw === undefined ? '' : raw).trim().toLowerCase();
+    if (!s) return '';
+    return s.charAt(0) === '~' ? s : '~' + s;
+  }
   function vendorCard(d, vendor) {
+    var defV = (d && d.default_vendor) || DEFAULT_VENDOR;
+    var isDef = !!(vendor && (d && d.vendor_is_default !== undefined ? d.vendor_is_default : vendor === defV));
+    var badge = !vendor
+      ? '<span class="muted">none set</span>'
+      : '<code>' + esc(vendor) + '</code> ' + (isDef ? '<span class="badge zdr">default</span>' : '<span class="badge">custom override</span>');
     return '<div class="card"><h2>Vendor connection</h2><p>' +
-      (vendor ? '<code>' + esc(vendor) + '</code>' : '<span class="muted">none set</span>') +
+      badge +
       (vendor && d && d.stale !== undefined ? ' <span class="muted">read ' + esc(d.stale) + 's ago</span>' : '') +
       '</p><div class="inline">' +
-      '<div class="field"><label for="v-ship">Vendor ship</label>' +
-      '<input id="v-ship" value="' + esc(vendor) + '" placeholder="~wex"></div>' +
+      '<div class="field"><label for="v-ship">Vendor ship <span class="muted">(default ' + esc(defV) + ', leading ~ optional)</span></label>' +
+      '<input id="v-ship" value="' + esc(vendor) + '" placeholder="' + esc(defV) + '"></div>' +
       '<div class="field"><label>&nbsp;</label><button data-set-vendor="1">Save</button>' +
+      (!isDef ? '<button data-reset-vendor="1">Use default (' + esc(defV) + ')</button>' : '') +
       '<button data-refresh-view="1">Refresh</button></div></div></div>';
+  }
+  function autoBillingCard(ab, d) {
+    if (!d || d.free || !d.vendor) return '';
+    var data = ab || {};
+    var cfg = data.config || {};
+    var tp = cfg.auto_topup || { enabled: false, threshold_micro: 2000000, amount_micro: 10000000, cooldown_minutes: 60 };
+    var rp = cfg.replenish || { enabled: false, mode: 'fixed', interval: 'monthly', interval_days: 30, amount_micro: 20000000, pause_when_subscribed: true };
+    var cp = cfg.caps || { max_single_micro: 50000000, max_daily_micro: 100000000, max_daily_count: 3, max_monthly_micro: 500000000, max_monthly_count: 20, max_consecutive_failures: 3 };
+    var st = data.state || {};
+    var dec = data.decision || {};
+    var hb = data.host_billing || (d && d.host_billing) || {};
+    var linked = !!hb.linked;
+    var anyOn = !!(tp.enabled || rp.enabled);
+    var pillCls = st.paused ? 'is-low' : (anyOn && linked ? 'is-ok' : 'is-empty');
+    var pillText = st.paused ? 'Paused' : (!anyOn ? 'Off' : (linked ? 'Active' : 'Saved card required'));
+    var out = '<div class="card" id="auto-billing-card">' +
+      '<div class="ab-head"><h2>Automated billing &amp; replenishment</h2>' +
+      '<span class="status-pill ' + pillCls + '">' + esc(pillText) + '</span></div>';
+    if (!linked) {
+      out += '<p class="muted">Link a stored card via host billing to enable automatic charges. You can configure your rules and safety caps now.</p>';
+    }
+    if (st.paused) {
+      var safeAct = webUrl(st.action_url);
+      out += '<div class="ab-alert" role="alert"><p><strong>Automated billing is paused:</strong> ' + esc(st.pause_reason || 'paused') + '</p>' +
+        (st.pending_idem ? '<p class="muted">Pending charge key: <code>' + esc(st.pending_idem) + '</code> ($' + esc(dollars(st.pending_amount || 0)) + '). Verify your balance before resuming.</p>' : '') +
+        (safeAct ? '<p><a class="btn primary" href="' + esc(safeAct) + '" target="_blank" rel="noopener">Complete card verification</a></p>' : '') +
+        '<button type="button" class="primary" data-resume-autobill="1">Resume automated billing</button></div>';
+    }
+    out += '<div class="ab-section">' +
+      '<label class="ab-toggle"><input type="checkbox" id="ab-topup-on"' + (tp.enabled ? ' checked' : '') + '> <strong>Auto top-up on low balance</strong></label>' +
+      '<div class="inline">' +
+      '<div class="field"><label for="ab-topup-threshold">When balance below ($)</label><input id="ab-topup-threshold" class="price" value="' + esc(dollars(tp.threshold_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-topup-amount">Top up amount ($)</label><input id="ab-topup-amount" class="price" value="' + esc(dollars(tp.amount_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-topup-cooldown">Cooldown (min, 15+)</label><input id="ab-topup-cooldown" type="number" min="15" max="10080" value="' + esc(tp.cooldown_minutes) + '"></div>' +
+      '</div></div>';
+    var isCustom = rp.interval === 'custom';
+    out += '<div class="ab-section">' +
+      '<label class="ab-toggle"><input type="checkbox" id="ab-rep-on"' + (rp.enabled ? ' checked' : '') + '> <strong>Scheduled replenishment / subscription refill</strong></label>' +
+      '<div class="inline">' +
+      '<div class="field"><label for="ab-rep-mode">Rule mode</label><select id="ab-rep-mode">' +
+      '<option value="fixed"' + (rp.mode === 'fixed' ? ' selected' : '') + '>Fixed credit each period</option>' +
+      '<option value="top_to"' + (rp.mode === 'top_to' ? ' selected' : '') + '>Top up to target balance</option></select></div>' +
+      '<div class="field"><label for="ab-rep-interval">Cadence</label><select id="ab-rep-interval">' +
+      '<option value="weekly"' + (rp.interval === 'weekly' ? ' selected' : '') + '>Weekly (7 days)</option>' +
+      '<option value="monthly"' + (rp.interval === 'monthly' ? ' selected' : '') + '>Monthly (30 days)</option>' +
+      '<option value="custom"' + (isCustom ? ' selected' : '') + '>Custom days</option></select></div>' +
+      '<div class="field" id="ab-rep-days-wrap"' + (isCustom ? '' : ' hidden') + '><label for="ab-rep-days">Every N days</label><input id="ab-rep-days" type="number" min="1" max="365" value="' + esc(rp.interval_days) + '"></div>' +
+      '<div class="field"><label for="ab-rep-amount">' + (rp.mode === 'top_to' ? 'Target balance ($)' : 'Credit amount ($)') + '</label><input id="ab-rep-amount" class="price" value="' + esc(dollars(rp.amount_micro)) + '" inputmode="decimal"></div>' +
+      '</div>' +
+      '<label class="ab-toggle"><input type="checkbox" id="ab-rep-pws"' + (rp.pause_when_subscribed !== false ? ' checked' : '') + '> Skip scheduled refill while a vendor Stripe subscription is active</label>' +
+      (rp.enabled && st.next_replenish_at ? '<p class="muted">Next scheduled replenishment: ' + esc(fmtTime(st.next_replenish_at)) + '</p>' : '') +
+      '</div>';
+    out += '<details class="ab-caps"><summary>Safety caps &amp; circuit breaker</summary><div class="inline">' +
+      '<div class="field"><label for="ab-cap-single">Max per charge ($)</label><input id="ab-cap-single" class="price" value="' + esc(dollars(cp.max_single_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-cap-daily">24h spend cap ($)</label><input id="ab-cap-daily" class="price" value="' + esc(dollars(cp.max_daily_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-cap-daily-cnt">24h max charges</label><input id="ab-cap-daily-cnt" type="number" min="1" max="10" value="' + esc(cp.max_daily_count) + '"></div>' +
+      '<div class="field"><label for="ab-cap-monthly">30d spend cap ($)</label><input id="ab-cap-monthly" class="price" value="' + esc(dollars(cp.max_monthly_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-cap-monthly-cnt">30d max charges</label><input id="ab-cap-monthly-cnt" type="number" min="1" max="100" value="' + esc(cp.max_monthly_count) + '"></div>' +
+      '<div class="field"><label for="ab-cap-fails">Pause after failures</label><input id="ab-cap-fails" type="number" min="1" max="10" value="' + esc(cp.max_consecutive_failures) + '"></div>' +
+      '</div></details>';
+    out += '<div class="ab-actions">' +
+      '<button type="button" class="primary" data-save-autobill="1">Save rules</button>' +
+      (st.paused ? '<button type="button" data-resume-autobill="1">Resume</button>' : (anyOn ? '<button type="button" data-pause-autobill="1">Pause</button>' : '')) +
+      (anyOn && linked && !st.paused ? '<button type="button" data-run-autobill="1">Run check now</button>' : '') +
+      '</div>';
+    if (dec && dec.reason) {
+      out += '<p class="muted">Status: ' + esc(dec.reason) + (st.last_outcome ? ' &middot; Last outcome: ' + esc(st.last_outcome) : '') + '</p>';
+    }
+    var hist = Array.isArray(st.history) ? st.history : [];
+    if (hist.length) {
+      out += thead(['Time', 'Rule', { name: 'Amount', num: true }, 'Status', 'Note']);
+      hist.slice(0, 10).forEach(function (h) {
+        out += '<tr>' +
+          cell('Time', fmtTime(h.at)) +
+          cell('Rule', esc(h.kind === 'replenish' ? 'Replenishment' : 'Auto top-up')) +
+          cell('Amount', '$' + esc(dollars(h.amount)), 'num') +
+          cell('Status', esc(h.status)) +
+          cell('Note', esc(h.note || h.charge_id || '')) +
+          '</tr>';
+      });
+      out += '</tbody></table>';
+    }
+    return out + '</div>';
   }
   // +checkoutProgressBox: inline invoice generation timer and ready/error
   // UI rendered directly inside the Account top-up panel so the user
@@ -1289,15 +1384,16 @@
       '<button type="button" data-dismiss-checkout="1">Dismiss</button>' +
       '</div></div>';
   }
-  function myAccount(d, plans, reins, provs, cat) {
+  function myAccount(d, plans, reins, provs, cat, ab) {
     reins = reins || myReins;
     plans = plans || [];
+    ab = ab || myAutoBilling;
     var vendor = (d && d.vendor) || '';
     myVendor = vendor;
     var out = '<h1>Account</h1>';
     if (!vendor) {
       return out + vendorCard(d, vendor) + reinsAccountCard(d, reins, provs, cat) +
-        '<div class="card"><p class="muted">Name a vendor ship above to open an account on it. Talon sets this for you when you add the Armillary provider.</p>' +
+        '<div class="card"><p class="muted">Armillary defaults to <code>' + esc((d && d.default_vendor) || DEFAULT_VENDOR) + '</code> unless overridden. Click "Use default" above or name an alternative provider ship.</p>' +
         '<p class="muted">Running a service of your own instead? Switch on Provider mode in the header.</p></div>';
     }
     myCheckouts = (d && d.checkouts) || {};
@@ -1360,6 +1456,7 @@
       '</div>' +
       checkoutProgressBox(activeCheckout) +
       '</div></div>';
+    out += autoBillingCard(ab, d);
     out += reinsAccountCard(d, reins, provs, cat);
     out += checkoutRows(d && d.checkouts, true);
     out += usageCard(d);
@@ -1477,10 +1574,12 @@
   var myReins = { available: false, note: '', hosts: [], models: [], accounts: [] };
   var myReinsProvs = [];
   var myReinsCat = null;
+  var myAutoBilling = null;
   var watchSaid = { text: '', cls: '' };    // the line the Balance card shows
   var activeCheckout = null;                 // inline checkout timer/result state
   var render = {
     esc: esc, dollars: dollars, micro: micro, margin: margin,
+    normalizeShipInput: normalizeShipInput, vendorCard: vendorCard, autoBillingCard: autoBillingCard,
     providers: providers, reinsSummary: reinsSummary, reinsBanner: reinsBanner, reinsAccountCard: reinsAccountCard, ownUse: ownUse,
     catalog: catalog, accounts: accounts, account: account,
     payments: payments, planRows: planRows, planButtons: planButtons,
@@ -1997,22 +2096,24 @@
         if (d && d.balance !== undefined) noteBalance(d.balance);
         var vendor = (d && d.vendor) || '';
         if (vendor !== myVendor) myPlans = [];
-        draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
+        draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling));
         payWatch();   // a checkout opened before a reload is still watched
-        // populate Reins status from local endpoints immediately, never waiting on a remote vendor
-        var prevKey = JSON.stringify([myReins, myReinsProvs, myReinsCat]);
+        // populate Reins and automated billing status from local endpoints immediately
+        var prevKey = JSON.stringify([myReins, myReinsProvs, myReinsCat, myAutoBilling]);
         Promise.all([
           api('/reins', sig).catch(function () { return myReins; }),
           api('/providers', sig).catch(function () { return myReinsProvs; }),
           api('/catalog?own=1', sig).catch(function () { return myReinsCat; }),
+          api('/auto-billing', sig).catch(function () { return myAutoBilling; }),
         ]).then(function (xs) {
           if (!isCurrent()) return;
           myReins = xs[0] || myReins;
           myReinsProvs = xs[1] || [];
           myReinsCat = xs[2];
-          var nextKey = JSON.stringify([myReins, myReinsProvs, myReinsCat]);
+          myAutoBilling = xs[3] || myAutoBilling;
+          var nextKey = JSON.stringify([myReins, myReinsProvs, myReinsCat, myAutoBilling]);
           if (prevKey !== nextKey && !typing() && !dirty) {
-            draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
+            draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling));
           }
         });
         // fetch vendor plans in the background so an unreachable or slow vendor never blocks Account
@@ -2022,7 +2123,7 @@
             if (!isCurrent()) return;
             myPlans = pl || [];
             if (JSON.stringify(myPlans) !== prevPlans && !typing() && !dirty) {
-              draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
+              draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling));
             }
           }).catch(function () {});
         }
@@ -2288,6 +2389,12 @@
       }
     } else if (ev.target.id === 'acct-search') {
       refresh();
+    } else if (ev.target.id === 'ab-rep-interval') {
+      var dw = document.getElementById('ab-rep-days-wrap');
+      if (dw) dw.hidden = ev.target.value !== 'custom';
+    } else if (ev.target.id === 'ab-rep-mode') {
+      var lbl = view.querySelector('label[for="ab-rep-amount"]');
+      if (lbl) lbl.textContent = ev.target.value === 'top_to' ? 'Target balance ($)' : 'Credit amount ($)';
     }
   });
 
@@ -2362,11 +2469,96 @@
       if (!confirm('Close ' + c + '? Every key is revoked and the ledger is kept.')) return;
       post('/accounts/' + seg(c) + '/close').then(later).catch(function (e) { say(e.message, true); });
     } else if (d.setVendor) {
-      var v = document.getElementById('v-ship').value.trim();
+      var v = normalizeShipInput(document.getElementById('v-ship').value);
       say('setting the vendor');
       myPlans = [];
-      post('/vendor', { ship: v }, 'PUT').then(function () { boot(); })
+      post('/vendor', { ship: v }, 'PUT').then(function () { dirty = false; boot(); })
         .catch(function (e) { say(e.message, true); });
+    } else if (d.resetVendor) {
+      say('resetting to default vendor ' + DEFAULT_VENDOR);
+      myPlans = [];
+      post('/vendor', { reset: true }, 'PUT').then(function () { dirty = false; boot(); })
+        .catch(function (e) { say(e.message, true); });
+    } else if (d.saveAutobill) {
+      var gVal = function (id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+      var gChk = function (id) { var el = document.getElementById(id); return !!(el && el.checked); };
+      var tThr = micro(gVal('ab-topup-threshold'));
+      var tAmt = micro(gVal('ab-topup-amount'));
+      var tCd = Number(gVal('ab-topup-cooldown'));
+      var rInt = gVal('ab-rep-interval') || 'monthly';
+      var rDays = rInt === 'weekly' ? 7 : (rInt === 'monthly' ? 30 : Number(gVal('ab-rep-days')));
+      var rAmt = micro(gVal('ab-rep-amount'));
+      var cSingle = micro(gVal('ab-cap-single'));
+      var cDaily = micro(gVal('ab-cap-daily'));
+      var cDailyCnt = Number(gVal('ab-cap-daily-cnt'));
+      var cMon = micro(gVal('ab-cap-monthly'));
+      var cMonCnt = Number(gVal('ab-cap-monthly-cnt'));
+      var cFails = Number(gVal('ab-cap-fails'));
+      if (tThr === null || tAmt === null || rAmt === null || cSingle === null || cDaily === null || cMon === null) {
+        say('enter valid dollar amounts for automated billing rules and caps', true);
+        return;
+      }
+      var abBody = {
+        auto_topup: {
+          enabled: gChk('ab-topup-on'),
+          threshold_micro: tThr,
+          amount_micro: tAmt,
+          cooldown_minutes: Math.round(tCd),
+        },
+        replenish: {
+          enabled: gChk('ab-rep-on'),
+          mode: gVal('ab-rep-mode') || 'fixed',
+          interval: rInt,
+          interval_days: Math.round(rDays),
+          amount_micro: rAmt,
+          pause_when_subscribed: gChk('ab-rep-pws'),
+        },
+        caps: {
+          max_single_micro: cSingle,
+          max_daily_micro: cDaily,
+          max_daily_count: Math.round(cDailyCnt),
+          max_monthly_micro: cMon,
+          max_monthly_count: Math.round(cMonCnt),
+          max_consecutive_failures: Math.round(cFails),
+        },
+      };
+      say('saving automated billing rules');
+      post('/auto-billing', abBody, 'PUT').then(function (res) {
+        dirty = false;
+        myAutoBilling = Object.assign({}, myAutoBilling || {}, res);
+        say('automated billing rules saved');
+        later();
+      }).catch(function (e) { say(e.message, true); });
+    } else if (d.pauseAutobill) {
+      say('pausing automated billing');
+      post('/auto-billing/pause', { reason: 'paused by owner' }).then(function (res) {
+        dirty = false;
+        if (myAutoBilling && res && res.state) myAutoBilling.state = res.state;
+        say('automated billing paused');
+        later();
+      }).catch(function (e) { say(e.message, true); });
+    } else if (d.resumeAutobill) {
+      say('resuming automated billing');
+      post('/auto-billing/resume', {}).then(function (res) {
+        dirty = false;
+        if (myAutoBilling && res && res.state) myAutoBilling.state = res.state;
+        say('automated billing resumed');
+        later();
+      }).catch(function (e) { say(e.message, true); });
+    } else if (d.runAutobill) {
+      say('checking automated billing rules');
+      post('/auto-billing/run', {}).then(function (res) {
+        dirty = false;
+        if (res && res.state && myAutoBilling) myAutoBilling.state = res.state;
+        if (res && res.ran && res.result && res.result.status === 'paid') {
+          say('Automated charge succeeded ($' + dollars(res.result.credited || 0) + ')');
+        } else if (res && res.error) {
+          say(res.error, true);
+        } else {
+          say((res && res.decision && res.decision.reason) || 'Checked automated billing rules');
+        }
+        later();
+      }).catch(function (e) { say(e.message, true); });
     } else if (d.saveSuggested) {
       var sgTiers = {}, sgFeatures = {};
       view.querySelectorAll('[data-tier]').forEach(function (el) { sgTiers[el.dataset.tier] = el.value.trim(); });

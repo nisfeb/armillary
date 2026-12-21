@@ -885,6 +885,54 @@ input.tags { width: 10em; }
 }
 .secret code { user-select: all; word-break: break-all; font-size: 13.5px; }
 
+.ab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.ab-head h2 { margin: 0; }
+.ab-section {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.ab-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.ab-toggle input { width: auto; accent-color: var(--accent); }
+.ab-alert {
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 0 0 12px;
+}
+.ab-caps {
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+}
+.ab-caps summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+.ab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+
 code {
   font-family: var(--font-mono);
   font-size: 0.88em;
