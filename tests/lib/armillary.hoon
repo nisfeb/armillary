@@ -140,7 +140,7 @@
   =/  got  (de-provider:arm (jo '{"id":"a","kind":"x"}'))
   ;:  weld
     (expect !>(?=(%| -.got)))
-    (expect-eq !>('kind: openai-compatible, openrouter or reins') !>(?:(?=(%| -.got) p.got '')))
+    (expect-eq !>('kind: openai-compatible, openrouter, decisions or reins') !>(?:(?=(%| -.got) p.got '')))
   ==
 ++  test-de-provider-names-id
   =/  got  (de-provider:arm (jo '{"kind":"openrouter"}'))
@@ -155,7 +155,7 @@
   ==
 ++  p-full
   ^-  provider:arm
-  ['stub' 'Stub' %openrouter 'http://127.0.0.1:3399/v1' 'stub-key' 'prov-key' '' '']
+  ['stub' 'Stub' %openrouter 'http://127.0.0.1:3399/v1' 'stub-key' 'prov-key' '' '' '']
 ++  test-en-provider-masked
   =/  txt=tape  (trip (en:json:html (en-provider-masked:arm p-full)))
   ;:  weld
@@ -403,6 +403,73 @@
     (expect-eq !>('https://openrouter.ai/api/alpha/decisions') !>((decisions-url:arm 'https://openrouter.ai/api/v1')))
     (expect-eq !>('https://x.io/apps/armillary/alpha/decisions') !>((decisions-url:arm 'https://x.io/apps/armillary/v1/')))
     (expect-eq !>('http://h:1/api/alpha/decisions') !>((decisions-url:arm 'http://h:1/api')))
+    (expect-eq !>('https://litellm.lan/decision/alpha/decisions') !>((decisions-url:arm 'https://litellm.lan/decision/alpha/decisions')))
+    (expect-eq !>('https://litellm.lan/decision/alpha/decisions') !>((decisions-url:arm 'https://litellm.lan/decision/alpha/decisions/')))
+    (expect-eq !>('http://llama.lan:8080/v1/systemone') !>((decisions-url:arm 'http://llama.lan:8080/v1/systemone')))
+    (expect-eq !>('http://llama.lan:8080/v1/systemone') !>((decisions-url:arm 'http://llama.lan:8080/v1/systemone/')))
+  ==
+++  test-de-provider-decisions
+  =/  ok   (de-provider:arm (jo '{"id":"clef","name":"Clef-2","kind":"decisions","base_url":"https://litellm.lan/decision/v1","api_key":"","provisioning_key":"ignored","model":"  clef-2  "}'))
+  =/  nom  (de-provider:arm (jo '{"id":"dec","kind":"decisions","base_url":"http://h:1/v1/systemone"}'))
+  =/  bad  (de-provider:arm (jo '{"id":"d3","kind":"decisions","base_url":""}'))
+  =/  enc  ?:(?=(%& -.ok) (en-provider-masked:arm p.ok) ~)
+  ;:  weld
+    (expect !>(?=(%& -.ok)))
+    (expect-eq !>(%decisions) !>(?:(?=(%& -.ok) kind.p.ok %reins)))
+    (expect-eq !>('clef-2') !>(?:(?=(%& -.ok) model.p.ok '')))
+    (expect-eq !>('') !>(?:(?=(%& -.ok) provisioning-key.p.ok 'x')))
+    (expect-eq !>('clef-2') !>((gs:arm enc 'model')))
+    (expect !>(?=(%& -.nom)))
+    (expect-eq !>('') !>(?:(?=(%& -.nom) model.p.nom 'x')))
+    (expect !>(?=(%| -.bad)))
+  ==
+++  test-pick-decision-provider
+  =/  or1=provider:arm  ['open' 'OpenRouter' %openrouter 'https://openrouter.ai/api/v1' 'k' 'p' '' '' '']
+  =/  or2=provider:arm  ['alt' 'AltOR' %openrouter 'https://alt.lan/v1' 'k' '' '' '' '']
+  =/  d1=provider:arm   ['clef' 'Clef-2' %decisions 'https://litellm.lan/decision/v1' '' '' '' '' 'clef-2']
+  =/  d2=provider:arm   ['gen' 'Generic' %decisions 'https://gen.lan/v1' '' '' '' '' '']
+  =/  box=provider:arm  ['box' 'Box' %openai-compatible 'http://box/v1' 'k' '' '' '' '']
+  =/  pm1=(map @t provider:arm)  (malt ~[['open' or1] ['clef' d1] ['box' box]])
+  =/  pm2=(map @t provider:arm)  (malt ~[['open' or1] ['alt' or2]])
+  =/  pm3=(map @t provider:arm)  (malt ~[['open' or1] ['clef' d1] ['gen' d2]])
+  =/  pm4=(map @t provider:arm)  (malt ~[['clef' d1]])
+  =/  pm5=(map @t provider:arm)  (malt ~[['clef' d1] ['gen' d2]])
+  =/  id-of  |=(u=(unit provider:arm) ^-(@t ?~(u '' id.u.u)))
+  ;:  weld
+    ::  explicit decision_provider beats lease_provider and model match
+    (expect-eq !>('open') !>((id-of (pick-decision-provider:arm pm1 'open' 'open' 'clef-2'))))
+    (expect-eq !>('clef') !>((id-of (pick-decision-provider:arm pm1 'clef' 'open' 'typesafe/jev-1.13'))))
+    ::  non-decisions provider in decision_provider is ignored
+    (expect-eq !>('clef') !>((id-of (pick-decision-provider:arm pm1 'box' 'open' 'clef-2'))))
+    ::  decisions provider matching model beats lease_provider
+    (expect-eq !>('clef') !>((id-of (pick-decision-provider:arm pm1 '' 'open' 'clef-2'))))
+    ::  different model falls through fixed-model decisions provider to lease/openrouter
+    (expect-eq !>('open') !>((id-of (pick-decision-provider:arm pm1 '' 'open' 'typesafe/jev-1.13'))))
+    ::  blank-model decisions provider does not hijack live Jev from OpenRouter
+    (expect-eq !>('open') !>((id-of (pick-decision-provider:arm pm3 '' 'open' 'typesafe/jev-1.13'))))
+    (expect-eq !>('gen') !>((id-of (pick-decision-provider:arm pm3 'gen' 'open' 'typesafe/jev-1.13'))))
+    ::  with no OpenRouter, blank-model decisions provider serves other models
+    (expect-eq !>('gen') !>((id-of (pick-decision-provider:arm pm5 '' '' 'karpo-31b'))))
+    ::  deterministic id sort among openrouter providers when no lease_provider
+    (expect-eq !>('alt') !>((id-of (pick-decision-provider:arm pm2 '' '' 'typesafe/jev-1.13'))))
+    ::  lease_provider breaks openrouter tie
+    (expect-eq !>('open') !>((id-of (pick-decision-provider:arm pm2 '' 'open' 'typesafe/jev-1.13'))))
+    ::  sole decisions provider serves even when model differs
+    (expect-eq !>('clef') !>((id-of (pick-decision-provider:arm pm4 '' '' 'karpo-31b'))))
+  ==
+++  test-decision-test-helpers
+  =/  req=json  (decision-test-body:arm 'clef-2')
+  =/  a-noul=json  (jo '{"answers":{"ok":{"type":"noul","noul":0.95}}}')
+  =/  a-yes=json   (jo '{"answers":{"ok":{"yes":0.7}}}')
+  =/  a-empty=json  (jo '{"answers":{}}')
+  =/  a-none=json  (jo '{"hello":"world"}')
+  ;:  weld
+    (expect-eq !>('clef-2') !>((gs:arm req 'model')))
+    (expect-eq !>('noul') !>((gs:arm (gj:arm (gj:arm req 'questions') 'ok') 'type')))
+    (expect-eq !>(`(unit @t)``'decisions ok: 0.95') !>((decision-test-text:arm a-noul)))
+    (expect-eq !>(`(unit @t)``'decisions ok: 0.7') !>((decision-test-text:arm a-yes)))
+    (expect-eq !>(`(unit @t)`~) !>((decision-test-text:arm a-empty)))
+    (expect-eq !>(`(unit @t)`~) !>((decision-test-text:arm a-none)))
   ==
 ::  OpenRouter's JSON transcription as OpenAI's multipart form, byte for
 ::  byte, with audio that holds zero bytes kept whole
@@ -479,10 +546,13 @@
 ::  it round-trips unmasked while the keys beside it do not
 ::
 ++  test-de-settings-lease-provider
-  =/  doc=@t  '{"markup_pct":130,"mode":"stub","lease_provider":"open"}'
+  =/  doc=@t  '{"markup_pct":130,"mode":"stub","lease_provider":"open","decision_provider":"clef"}'
   =/  got  (de-settings:arm (jo doc))
   =/  back=json  ?:(?=(%& -.got) (en-settings:arm p.got) ~)
-  (expect-eq !>('open') !>((gs:arm back 'lease_provider')))
+  ;:  weld
+    (expect-eq !>('open') !>((gs:arm back 'lease_provider')))
+    (expect-eq !>('clef') !>((gs:arm back 'decision_provider')))
+  ==
 ::  a blank stripe_url is the real Stripe, so a settings document written
 ::  before phase 3 still points somewhere
 ::
