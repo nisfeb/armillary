@@ -1802,4 +1802,89 @@
     (expect-eq !>('a') !>((clip-cord:arm 'a•b' 2)))
     (expect-eq !>('a•') !>((clip-cord:arm 'a•b' 4)))
   ==
+++  test-pushed-checkout-and-status-fit
+  =/  t0=@da  ~2026.10.20..12.00.00
+  =/  raw=json
+    %-  pairs:enjs:format
+    :~  ['nonce' s+'n1']
+        ['rail' s+'btcpay']
+        ['plan' s+'']
+        ['amount' (en-num:arm 5.000.000)]
+        ['url' s+'https://btcpay.example/i/abc']
+        ['sid' s+'inv_1']
+        ['intent' s+'']
+        ['expires' (en-time:arm (add t0 ~h1))]
+        ['status' s+'pending']
+        ['note' s+'']
+        ['extra' s+'ignored']
+    ==
+  =/  ok   (de-pushed-checkout:arm raw)
+  =/  bad  (de-pushed-checkout:arm (pairs:enjs:format ~[['nonce' s+''] ['status' s+'pending']]))
+  =/  merged=json
+    ?~  ok  ~
+    (merge-checkout-view:arm [%o ~] nonce.u.ok row.u.ok 5 t0)
+  =/  stale-peek=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['rev' (en-num:arm 4)]
+        ['checkouts' [%o ~]]
+    ==
+  =/  kept=json  (preserve-newer-checkouts:arm merged stale-peek)
+  =/  newer-peek=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['rev' (en-num:arm 6)]
+        ['checkouts' [%o ~]]
+    ==
+  =/  replaced=json  (preserve-newer-checkouts:arm merged newer-peek)
+  ::  trim-status-checkouts strips url from paid/cancelled rows, keeps pending
+  =/  checkouts=json
+    %-  pairs:enjs:format
+    :~  ['p1' (pairs:enjs:format ~[['status' s+'pending'] ['url' s+'https://pay/open']])]
+        ['d1' (pairs:enjs:format ~[['status' s+'paid'] ['url' s+'https://pay/old-long-url']])]
+    ==
+  =/  trimmed=json  (trim-status-checkouts:arm checkouts)
+  ::  fit-status-json trims ledger when jammed status exceeds 7200 bytes
+  ::  (each row must be distinct so jam does not deduplicate backrefs)
+  =/  rows20=(list json)
+    %+  turn  (gulf 1 20)
+    |=  i=@ud
+    =/  tag=tape  (a-co:co i)
+    =/  pad=tape  (reap 380 'x')
+    %-  pairs:enjs:format
+    :~  ['kind' s+'debit']
+        ['amount' (en-num:arm (mul i 1.000))]
+        ['model' s+(crip (weld "anthropic/claude-opus-5-5-model-" tag))]
+        ['ref' s+(crip (weld "ref-0123456789abcdef-" tag))]
+        ['note' s+(crip (weld pad tag))]
+    ==
+  =/  big-sj=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['ledger' a+rows20]
+        ['checkouts' [%o ~]]
+    ==
+  =/  fitted=json  (fit-status-json:arm big-sj)
+  ;:  weld
+    (expect !>(?=(^ ok)))
+    (expect !>(?=(~ bad)))
+    ::  extra keys are stripped on normalize
+    (expect !>(?~(ok | !(has-key:arm row.u.ok 'extra'))))
+    ::  merge-checkout-view stores row, rev, and fetched
+    (expect-eq !>('https://btcpay.example/i/abc') !>((gs:arm (gj:arm (gj:arm merged 'checkouts') 'n1') 'url')))
+    (expect-eq !>(5) !>((gn:arm merged 'rev')))
+    ::  stale in-flight peek (rev 4 < rev 5) preserves pushed checkout
+    (expect-eq !>('https://btcpay.example/i/abc') !>((gs:arm (gj:arm (gj:arm kept 'checkouts') 'n1') 'url')))
+    (expect-eq !>(5) !>((gn:arm kept 'rev')))
+    ::  newer peek (rev 6 > rev 5) wins cleanly
+    (expect-eq !>(6) !>((gn:arm replaced 'rev')))
+    (expect !>(!(has-key:arm (gj:arm replaced 'checkouts') 'n1')))
+    ::  trim-status-checkouts keeps open URLs and clears closed URLs
+    (expect-eq !>('https://pay/open') !>((gs:arm (gj:arm trimmed 'p1') 'url')))
+    (expect-eq !>('') !>((gs:arm (gj:arm trimmed 'd1') 'url')))
+    ::  fit-status-json brings oversized status.json under 7200 bytes jammed
+    (expect !>((gth (met 3 (jam big-sj)) 7.200)))
+    (expect !>((lte (met 3 (jam fitted)) 7.200)))
+    (expect !>((lth (lent (ga:arm fitted 'ledger')) 20)))
+  ==
 --

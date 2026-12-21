@@ -100,6 +100,7 @@
           [%fall %& [/ %'tick.sig'] [[/ %sig] ~]]
           [%fall %& [/ %'push.sig'] [[/ %sig] ~]]
           [%fall %| /requests empty-dir:loader]
+          [%over %| /jobs empty-dir:loader]
           [%fall %| /accounts empty-dir:loader]
           [%fall %| /tr empty-dir:loader]
           [%fall %| /beacon empty-dir:loader]
@@ -207,6 +208,11 @@
         ::  the line names the one that crashed
         ;<  ~  bind:m  (rise prod %requests (rap 3 'requests/' name.rail ~) 1)
         (handle-request name.rail)
+          ::  one ephemeral fiber per HTTP-bound vendor inbox op, so a slow
+          ::  rail call never blocks other customers in inbox.sig
+          [[%jobs ~] @]
+        ;<  ~  bind:m  (rise prod %jobs (rap 3 'jobs/' name.rail ~) 1)
+        (handle-job name.rail)
       ==
     --
 |%
@@ -400,6 +406,7 @@
   ?:  =('store-key' op)      (do-store-key jon)
   ?:  =('forget-key' op)     (do-forget-key jon)
   ?:  =('store-view' op)     (do-store-view jon)
+  ?:  =('store-checkout' op)  (do-store-checkout jon)
   ?:  =('store-lease' op)    (do-store-lease jon)
   ?:  =('note-op' op)        (do-note-op jon)
   ?:  =('drop-op' op)        (do-drop-op jon)
@@ -552,6 +559,13 @@
   |=  [target=@p =lane:tarball jon=json]
   =/  m  (fiber:fiber:nexus ,[w=wire tw=wire])
   ^-  form:m
+  (remote-poke-fire-for target lane jon ~s30)
+::  +remote-poke-fire-for: send a remote poke with an explicit ack deadline
+::
+++  remote-poke-fire-for
+  |=  [target=@p =lane:tarball jon=json span=@dr]
+  =/  m  (fiber:fiber:nexus ,[w=wire tw=wire])
+  ^-  form:m
   ;<  now=@da  bind:m  get-time:io
   ;<  tw=wire  bind:m  (nonce:io /remote)
   =/  req=load:remo:nexus  [[/inbox-poke lane] %poke [[/ %json] jon]]
@@ -559,7 +573,7 @@
   ;<  ~  bind:m
     %-  send-dart:io
     [%node w &+&+[/sys/gall %'main.sig'] %poke [[/ %gall-poke] [[target %grubbery] grubbery-load+req]]]
-  ;<  ~  bind:m  (set-timer:io tw (add now ~s30))
+  ;<  ~  bind:m  (set-timer:io tw (add now span))
   (pure:m [w tw])
 ::  +is-abort-for: a vendor-switch prod meant to cancel a wait on an old
 ::  vendor without disturbing a wait already started for the new one
@@ -572,6 +586,16 @@
   ?~  jon  %.n
   ?.  (gb:arm u.jon 'abort')  %.n
   !=(`@t`(scot %p target) (gs:arm u.jon 'vendor'))
+::  +is-wake-prod: a vendor nudge or newly queued op prod that should
+::  cut short an ack wait so the client services it at once
+::
+++  is-wake-prod
+  |=  =sage:tarball
+  ^-  ?
+  ?.  =([/ %json] p.sage)  %.n
+  =/  jon=(unit json)  (mole |.(!<(json q.sage)))
+  ?~  jon  %.n
+  |(=(b+& (gj:arm u.jon 'nudge')) =(b+& (gj:arm u.jon 'op')))
 ::  +remote-poke-await: the answer to a poke +remote-poke-fire sent
 ::
 ++  remote-poke-await
@@ -590,6 +614,7 @@
       ?~(err.u.in [%wait ~] [%done %.n])
         [~ %poke * *]
       ?:  (is-abort-for target sage.u.in)  [%done %.n]
+      ?:  (is-wake-prod sage.u.in)  [%done %.y]
       ?:  =([/ %timer-wake] p.sage.u.in)
         ?.(=(tw !<(path q.sage.u.in)) [%skip ~] [%done %.y])
       ?.  =([/ %poke-ack] p.sage.u.in)  [%skip ~]
@@ -606,15 +631,25 @@
   |=  [target=@p road=road:tarball]
   =/  m  (fiber:fiber:nexus ,(unit view:nexus))
   ^-  form:m
+  ;<  res=[got=(unit view:nexus) timed-out=? aborted=?]  bind:m
+    (peek-remote-for target road ~s20)
+  (pure:m got.res)
+::  +peek-remote-for: a deep remote peek with an explicit deadline,
+::  telling a timeout and an abort apart from an explicit veto or miss
+::
+++  peek-remote-for
+  |=  [target=@p road=road:tarball span=@dr]
+  =/  m  (fiber:fiber:nexus ,[got=(unit view:nexus) timed-out=? aborted=?])
+  ^-  form:m
   ;<  now=@da  bind:m  get-time:io
-  =/  until=@da  (add now ~s30)
+  =/  until=@da  (add now span)
   ;<  tw=wire  bind:m  (nonce:io /remote)
   ::  the wire names the ship and the file read. A read waits for its
   ::  own answer. One to an earlier read of the same file from the same
-  ::  ship, come after its thirty seconds, is held meanwhile and taken
-  ::  only if the read's own does not come: a slow vendor's views keep
-  ::  coming, and no read is left one answer behind. A late answer from
-  ::  any other ship is dropped. A tombstone's name is its own nonce.
+  ::  ship, come after its deadline, is held meanwhile and taken only if
+  ::  the read's own does not come: a slow vendor's views keep coming,
+  ::  and no read is left one answer behind. A late answer from any
+  ::  other ship is dropped. A tombstone's name is its own nonce.
   =/  tag=@ta
     ?-  -.road
       %|  %local
@@ -633,10 +668,10 @@
     ==
   ;<  ~  bind:m  (send-dart:io %node pw rr %peek ~ ~ %.y)
   ;<  ~  bind:m  (set-timer:io tw until)
-  ;<  got=(unit view:nexus)  bind:m  (take-peek target pw tw ~)
+  ;<  res=[got=(unit view:nexus) timed-out=? aborted=?]  bind:m  (take-peek target pw tw ~)
   ;<  ~  bind:m  (cancel-timer:io tw)
-  (pure:m got)
-::  +take-peek: one remote read's answer, as +peek-remote-wait says,
+  (pure:m res)
+::  +take-peek: one remote read's answer, as +peek-remote-for says,
 ::  with .late the newest late answer to the same read held so far
 ::
 +$  peek-in
@@ -644,11 +679,12 @@
       [%late v=view:nexus]
       [%drop ~]
       [%none ~]
+      [%abort ~]
       [%time ~]
   ==
 ++  take-peek
   |=  [target=@p pw=wire tw=wire late=(unit view:nexus)]
-  =/  m  (fiber:fiber:nexus ,(unit view:nexus))
+  =/  m  (fiber:fiber:nexus ,[got=(unit view:nexus) timed-out=? aborted=?])
   ^-  form:m
   ;<  in=peek-in  bind:m
     |=  input:fiber:nexus
@@ -670,16 +706,17 @@
         ::  the answer to a poke sent without waiting: nobody takes it
         [~ %pack *]  [%done %drop ~]
         [~ %poke * *]
-      ?:  (is-abort-for target sage.u.in)  [%done %none ~]
+      ?:  (is-abort-for target sage.u.in)  [%done %abort ~]
       ?.  =([/ %timer-wake] p.sage.u.in)  [%skip ~]
       ?.(=(tw !<(path q.sage.u.in)) [%skip ~] [%done %time ~])
     ==
   ?-  -.in
-    %mine  (pure:m `v.in)
-    %late  (take-peek target pw tw `v.in)
-    %drop  (take-peek target pw tw late)
-    %none  (pure:m ~)
-    %time  (pure:m late)
+    %mine   (pure:m [`v.in | |])
+    %late   (take-peek target pw tw `v.in)
+    %drop   (take-peek target pw tw late)
+    %none   (pure:m [~ | |])
+    %abort  (pure:m [~ | &])
+    %time   (pure:m [late ?=(~ late) |])
   ==
 ::  ==  the writer's ops
 ::
@@ -1167,7 +1204,7 @@
   =/  new=row:arm
     [%debit amount.c cost.c model.c in.c out.c mode.c '' ref.c '' now]
   ;<  ~  bind:m  (write-row ship.c rows u.a new)
-  ;<  ~  bind:m  (write-view ship.c |)
+  ;<  ~  bind:m  (write-view ship.c | ~)
   ;<  ~  bind:m  (note 'debit' & model.c who (new:si | amount.c))
   (pure:m &)
 ::  +do-add-key: one minted key. The row arrives hashed; the writer
@@ -1192,7 +1229,7 @@
   =/  next=json  [%o (~(put by km) id.k (en-key-row:arm k))]
   ;<  ~  bind:m  (over:io (rf 0 (acct-dir who) %'keys.json') [[/ %json] next])
   ;<  ~  bind:m  (index-put id.k who)
-  ;<  ~  bind:m  (do-write-view who)
+  ;<  ~  bind:m  (write-view who !(gb:arm jon 'quiet') ~)
   ;<  ~  bind:m  (note 'add-key' & '' (scot %p who) --0)
   (pure:m &)
 ::  +index-put, +index-del: /key-index.json, a key id to the ship that
@@ -1551,13 +1588,13 @@
 ::    there because the ship it belongs to is the only ship that may
 ::    peek this file.
 ::
-++  do-write-view  |=(who=@p (write-view who &))
-::  +write-view: the view, and .push says whether the customer is told
-::  of it at once. A charge, one a call, is not: the customer reads it
-::  on its next pass.
+++  do-write-view  |=(who=@p (write-view who & ~))
+::  +write-view: the view, .push says whether the customer is told of it
+::  at once, and .extra carries a checkout row pushed directly with the
+::  nudge so the customer does not wait on a second round trip.
 ::
 ++  write-view
-  |=  [who=@p push=?]
+  |=  [who=@p push=? extra=(unit json)]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ;<  aj=json  bind:m  (read-json (rf 0 (acct-dir who) %'account.json'))
@@ -1645,13 +1682,14 @@
   ::  limit a remote read is one round trip; the whole view took tens of
   ::  seconds. history.json is the rest, for the Data view. view.json
   ::  stays whole for customers from before the split.
-  =/  sj=json
+  =/  sj0=json
     ?.  ?=([%o *] vj)  vj
     :-  %o
     %-  ~(gas by (~(del by p.vj) 'daily'))
     :~  ['ledger' a+(scag 20 newest)]
-        ['checkouts' (recent-checkouts cj now ~d1)]
+        ['checkouts' (trim-status-checkouts:arm (recent-checkouts cj now ~d1))]
     ==
+  =/  sj=json  (fit-status-json:arm sj0)
   =/  hj=json
     (pairs:enjs:format ~[['ledger' a+newest] ['daily' daily] ['rev' (gj:arm vj 'rev')]])
   ;<  ~  bind:m  (over:io (rf 0 (acct-dir who) %'view.json') [[/ %json] vj])
@@ -1661,8 +1699,12 @@
   ::  ship long gone would only gather nudges in ames
   =/  recent=?  ?~(seen.u.a | (gth (add u.seen.u.a ~d7) now))
   ?.  &(push recent)  (pure:m ~)
+  =/  pfields=(list [@t json])
+    :-  ['ship' s+(scot %p who)]
+    ?~  extra  ~
+    ~[['checkout' u.extra] ['rev' (gj:arm vj 'rev')]]
   ;<  *  bind:m
-    (poke-soft:io (rf 0 / %'push.sig') [[/ %json] (pairs:enjs:format ~[['ship' s+(scot %p who)]])])
+    (poke-soft:io (rf 0 / %'push.sig') [[/ %json] (pairs:enjs:format pfields)])
   (pure:m ~)
 ::  +do-set-suggested: the vendor's suggested models, with a revision
 ::  that moves on every change, then every account's view written
@@ -1842,7 +1884,7 @@
   ;<  ~  bind:m
     %+  over:io  (rf 0 (acct-dir ship.c) %'checkouts.json')
     [[/ %json] [%o (~(put by cm) nonce.c row)]]
-  ;<  ~  bind:m  (do-write-view ship.c)
+  ;<  ~  bind:m  (write-view ship.c & `row)
   ;<  ~  bind:m  (note 'set-checkout' & status.c who --0)
   (pure:m &)
 ::  ==  the lease, on the vendor
@@ -2304,10 +2346,12 @@
   ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
   ?:  &(!=('' src-v) !=(src-v (gs:arm vj 'ship')))
     (pure:m |)
+  ;<  old=json  bind:m  (read-json (rf 0 / %'view.json'))
   ;<  now=@da  bind:m  get-time:io
-  =/  doc=json
+  =/  doc0=json
     ?.  ?=([%o *] p.got)  p.got
     [%o (~(put by p.p.got) 'fetched' (en-time:arm now))]
+  =/  doc=json  (preserve-newer-checkouts:arm old doc0)
   ;<  ~  bind:m  (over:io (rf 0 / %'view.json') [[/ %json] doc])
   ::  the vendor's suggested models get a file of their own, with nothing
   ::  secret in it, so another app on this ship (Orrery) may be granted
@@ -2319,6 +2363,33 @@
     ?:  |(!?=([%o *] sug) =(was sug))  (pure:(fiber:fiber:nexus ,~) ~)
     (over:io (rf 0 / %'vendor-suggested.json') [[/ %json] sug])
   ;<  ~  bind:m  write-app-inference
+  (pure:m &)
+::  +do-store-checkout: merge a checkout row pushed directly by our
+::  vendor into view.json and drop its queued op from client.json so
+::  the checkout URL is available immediately without an extra peek
+::
+++  do-store-checkout
+  |=  jon=json
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  =/  src-v=@t  (gs:arm jon 'vendor')
+  ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
+  ?:  |(=('' src-v) !=(src-v (gs:arm vj 'ship')))
+    (pure:m |)
+  =/  got  (de-pushed-checkout:arm (gj:arm jon 'checkout'))
+  ?~  got  (pure:m |)
+  ;<  old=json  bind:m  (read-json (rf 0 / %'view.json'))
+  ;<  now=@da  bind:m  get-time:io
+  =/  next=json
+    (merge-checkout-view:arm old nonce.u.got row.u.got (gn:arm jon 'rev') now)
+  ;<  ~  bind:m  (over:io (rf 0 / %'view.json') [[/ %json] next])
+  ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
+  =/  ops=json  (gj:arm cj 'ops')
+  =/  om=(map @t json)  ?:(?=([%o *] ops) p.ops ~)
+  ;<  ~  bind:m
+    ?.  (~(has by om) nonce.u.got)  (pure:(fiber:fiber:nexus ,~) ~)
+    =/  cdoc=json  (pairs:enjs:format ~[['ops' [%o (~(del by om) nonce.u.got)]]])
+    (over:io (rf 0 / %'client.json') [[/ %json] cdoc])
   (pure:m &)
 ::  +write-app-inference: what another app on this ship (Orrery) needs
 ::  to call the vendor's models, in a file of its own so the owner can
@@ -2427,6 +2498,17 @@
     ==
   =/  doc=json  (pairs:enjs:format ~[['ops' [%o (~(put by om) nonce.n row)]]])
   ;<  ~  bind:m  (over:io (rf 0 / %'client.json') [[/ %json] doc])
+  ::  prod client.sig right after client.json is written so the client
+  ::  never wakes early to an empty queue and wastes a remote peek
+  ;<  ~  bind:m
+    ?:  sent.n  (pure:(fiber:fiber:nexus ,~) ~)
+    ?^  vendor.n
+      (prod-client-at 0 (pairs:enjs:format ~[['peek' b+&] ['op' b+&]]))
+    ;<  vj=json  bind:(fiber:fiber:nexus ,~)  (read-json (rf 0 / %'vendor.json'))
+    =/  vtxt=@t  (gs:arm vj 'ship')
+    ?:  =('' vtxt)  (pure:(fiber:fiber:nexus ,~) ~)
+    %-  prod-client-at
+    [0 (pairs:enjs:format ~[['peek' b+&] ['op' b+&] ['abort' b+&] ['vendor' s+vtxt]])]
   (pure:m &)
 ::  +do-answer-op: what the vendor's tombstone said, onto the row of the
 ::  delete op it answers, for the route waiting on it
@@ -2753,46 +2835,46 @@
 ::  key; a later one reconciles what is there and answers the same key.
 ::
 ++  inbox-lease
-  |=  src=@p
+  |=  [up=@ud src=@p]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  s=settings:arm  bind:m  (settings-of 0)
+  ;<  s=settings:arm  bind:m  (settings-of up)
   ?:  =('' lease-provider.s)
-    ;<  ~  bind:m  (lease-error 0 src 'not offered')
-    (note-inbox 'lease' | 'not offered' who)
-  ;<  lj=json  bind:m  (read-json (rf 0 (acct-dir src) %'lease.json'))
+    ;<  ~  bind:m  (lease-error up src 'not offered')
+    (note-inbox-at up 'lease' | 'not offered' who)
+  ;<  lj=json  bind:m  (read-json (rf up (acct-dir src) %'lease.json'))
   ?^  (de-lease:arm lj)
-    ;<  got=[ok=? why=@t]  bind:m  (reconcile 0 src)
-    ;<  ~  bind:m  (lease-error 0 src ?:(ok.got '' why.got))
-    (note-inbox 'lease' ok.got why.got who)
-  ;<  road=(unit [base=@t key=@t])  bind:m  (lease-road 0 lease-provider.s)
+    ;<  got=[ok=? why=@t]  bind:m  (reconcile up src)
+    ;<  ~  bind:m  (lease-error up src ?:(ok.got '' why.got))
+    (note-inbox-at up 'lease' ok.got why.got who)
+  ;<  road=(unit [base=@t key=@t])  bind:m  (lease-road up lease-provider.s)
   ?~  road
     =/  why=@t  'lease_provider: no provisioning key'
-    ;<  ~  bind:m  (lease-error 0 src why)
-    (note-inbox 'lease' | why who)
-  ;<  a=(unit account:arm)  bind:m  (live-account-at 0 src)
-  ?~  a  (note-inbox 'lease' | 'no open account' who)
+    ;<  ~  bind:m  (lease-error up src why)
+    (note-inbox-at up 'lease' | why who)
+  ;<  a=(unit account:arm)  bind:m  (live-account-at up src)
+  ?~  a  (note-inbox-at up 'lease' | 'no open account' who)
   ::  a fresh key has spent nothing, so the cap is the whole of what
   ::  the balance buys at our markup
   =/  cap=@ud  (limit-for:aopen 0 balance.u.a markup.s)
   =/  name=@t  (rap 3 'armillary/' who ~)
   ;<  res=[status=@ud body=@t]  bind:m
-    (fetch (create-request:aopen base.u.road key.u.road name cap))
+    (fetch-for (create-request:aopen base.u.road key.u.road name cap) ~s30)
   ?.  (two-xx status.res)
-    ;<  ~  bind:m  (lease-error 0 src (answered status.res))
-    (note-inbox 'lease' | (answered status.res) who)
+    ;<  ~  bind:m  (lease-error up src (answered status.res))
+    (note-inbox-at up 'lease' | (answered status.res) who)
   =/  made  (read-created:aopen body.res)
   ?~  made
-    ;<  ~  bind:m  (lease-error 0 src 'openrouter answered no key')
-    (note-inbox 'lease' | 'openrouter answered no key' who)
+    ;<  ~  bind:m  (lease-error up src 'openrouter answered no key')
+    (note-inbox-at up 'lease' | 'openrouter answered no key' who)
   ::  an answer is matched to its request by order alone: a create that
   ::  came after its deadline is taken by the next one asked for, and
   ::  names the ship it was made for. That key is deleted, not kept.
   ?.  =(name name.u.made)
     ;<  *  bind:m  (kill-upstream road hash.u.made)
-    ;<  ~  bind:m  (lease-error 0 src 'openrouter answered for another key; ask again')
-    (note-inbox 'lease' | 'openrouter answered for another key' who)
+    ;<  ~  bind:m  (lease-error up src 'openrouter answered for another key; ask again')
+    (note-inbox-at up 'lease' | 'openrouter answered for another key' who)
   ;<  now=@da  bind:m  get-time:io
   =/  l=lease:arm
     :*  lease-provider.s
@@ -2805,7 +2887,7 @@
         now
     ==
   ;<  ~  bind:m
-    %+  poke-writer  0
+    %+  poke-writer  up
     %-  pairs:enjs:format
     :~  ['op' s+'set-lease']
         ['ship' s+who]
@@ -2814,24 +2896,24 @@
   ::  a mint racing another for this ship loses at the writer; the key
   ::  it made is deleted upstream rather than left live at a full cap
   ;<  ~  bind:m  (nap ~s1)
-  ;<  now-lj=json  bind:m  (read-json (rf 0 (acct-dir src) %'lease.json'))
+  ;<  now-lj=json  bind:m  (read-json (rf up (acct-dir src) %'lease.json'))
   =/  kept=(unit lease:arm)  (de-lease:arm now-lj)
   ?:  &(?=(^ kept) !=(hash.u.kept hash.l))
     ;<  *  bind:m  (kill-upstream road hash.l)
-    (note-inbox 'lease' & 'another mint won; this key deleted' who)
+    (note-inbox-at up 'lease' & 'another mint won; this key deleted' who)
   ::  the note names the op and the ship: the ring never sees a key
-  (note-inbox 'lease' & '' who)
+  (note-inbox-at up 'lease' & '' who)
 ::  +inbox-drop-lease: the customer gives the key back
 ::
 ++  inbox-drop-lease
-  |=  src=@p
+  |=  [up=@ud src=@p]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  got=[ok=? why=@t]  bind:m  (kill-lease 0 src)
+  ;<  got=[ok=? why=@t]  bind:m  (kill-lease up src)
   ::  the tick gives no lease over this; the customer's own ask does
-  ;<  ~  bind:m  (lease-error 0 src 'given back')
-  (note-inbox 'drop-lease' ok.got why.got who)
+  ;<  ~  bind:m  (lease-error up src 'given back')
+  (note-inbox-at up 'drop-lease' ok.got why.got who)
 ::  ==  the inbox: what other ships ask of this vendor
 ::
 ::  +ship-op, +ship-id-op: a writer op naming one ship, and one naming a
@@ -2894,22 +2976,44 @@
   ?:  ?=(%drop -.in)  $
   =/  who=(unit @p)  (slaw %p (gs:arm jon.in 'ship'))
   ?~  who  $
+  =/  cj=json  (gj:arm jon.in 'checkout')
+  =/  chk=(unit json)  ?:(?=([%o *] cj) `cj ~)
+  =/  rev=@ud  (gn:arm jon.in 'rev')
   ;<  our=@p  bind:m  get-our:io
   ;<  ~  bind:m
-    ?:  =(u.who our)  (prod-client-at 0 (pairs:enjs:format ~[['peek' b+&]]))
-    (push-nudge u.who)
+    ?:  =(u.who our)
+      ;<  ~  bind:(fiber:fiber:nexus ,~)
+        ?~  chk  (pure:(fiber:fiber:nexus ,~) ~)
+        ;<  wir=wire  bind:(fiber:fiber:nexus ,~)  (nonce:io /self-chk)
+        =/  sop=json
+          %-  pairs:enjs:format
+          :~  ['op' s+'store-checkout']
+              ['vendor' s+(scot %p our)]
+              ['checkout' u.chk]
+              ['rev' (en-num:arm rev)]
+          ==
+        (send-dart:io %node wir (rf 0 / %'main.sig') %poke [[/ %json] sop])
+      ?:  &(?=(^ chk) !=('paid' (gs:arm u.chk 'status')))
+        (prod-client-at 0 (pairs:enjs:format ~[['nudge' b+&] ['checkout_done' b+&] ['abort' b+&] ['vendor' s+(scot %p our)]]))
+      (prod-client-at 0 (pairs:enjs:format ~[['peek' b+&] ['nudge' b+&] ['abort' b+&] ['vendor' s+(scot %p our)]]))
+    (push-nudge u.who chk rev)
   $
 ::  +push-nudge: a nudge into a customer's inbox, through the road every
-::  install lays for any ship to poke (+lay-inbox-road). Ames delivers
-::  it, and its ack comes back to a loop that drops it.
+::  install lays for any ship. When a checkout row just landed, it rides
+::  along so updated customers get the URL in one round trip while older
+::  customers ignore the extra fields and treat it as a normal nudge.
 ::
 ++  push-nudge
-  |=  target=@p
+  |=  [target=@p chk=(unit json) rev=@ud]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  =lane:tarball  [%& armillary-instance:arm %'inbox.sig']
+  =/  fields=(list [@t json])
+    :-  ['op' s+'nudge']
+    ?~  chk  ~
+    ~[['checkout' u.chk] ['rev' (en-num:arm rev)]]
   =/  req=load:remo:nexus
-    [[/inbox-poke lane] %poke [[/ %json] (pairs:enjs:format ~[['op' s+'nudge']])]]
+    [[/inbox-poke lane] %poke [[/ %json] (pairs:enjs:format fields)]]
   ;<  w=wire  bind:m  (nonce:io /push)
   %-  send-dart:io
   [%node w &+&+[/sys/gall %'main.sig'] %poke [[/ %gall-poke] [[target %grubbery] grubbery-load+req]]]
@@ -2925,12 +3029,24 @@
   ::  nobody's op: dropped without a ring row
   ?.  =([/ %json] p.sage)  (pure:m ~)
   =/  jon=json  (fall (mole |.(!<(json q.sage))) ~)
-  ::  a nudge from our own vendor: our view there moved, so the client
-  ::  reads it now. Anyone else's nudge is nothing, and leaves no row.
+  ::  a nudge from our own vendor: store any pushed checkout row at once
+  ::  and wake the client. Anyone else's nudge is ignored with no row.
   ?:  =('nudge' (gs:arm jon 'op'))
     ;<  vj=json  bind:m  (read-json (rf 0 / %'vendor.json'))
     ?.  =(`src (slaw %p (gs:arm vj 'ship')))  (pure:m ~)
-    (prod-client-at 0 (pairs:enjs:format ~[['peek' b+&]]))
+    =/  chk=json  (gj:arm jon 'checkout')
+    ;<  ~  bind:m
+      ?.  ?=([%o *] chk)  (pure:(fiber:fiber:nexus ,~) ~)
+      %+  poke-writer  0
+      %-  pairs:enjs:format
+      :~  ['op' s+'store-checkout']
+          ['vendor' s+who]
+          ['checkout' chk]
+          ['rev' (gj:arm jon 'rev')]
+      ==
+    ?:  &(?=([%o *] chk) !=('paid' (gs:arm chk 'status')))
+      (prod-client-at 0 (pairs:enjs:format ~[['nudge' b+&] ['checkout_done' b+&] ['abort' b+&] ['vendor' s+who]]))
+    (prod-client-at 0 (pairs:enjs:format ~[['peek' b+&] ['nudge' b+&] ['abort' b+&] ['vendor' s+who]]))
   =/  got  (de-inbox:arm jon)
   ?:  ?=(%| -.got)  (note-inbox 'inbox' | p.got who)
   =/  o=inbox-op:arm  p.got
@@ -2943,7 +3059,7 @@
   ::  tombstones without one.
   ?:  ?=(%delete-account -.o)
     ?:  &(comet !ex)  (note-inbox 'delete-account' | 'comet refused' who)
-    (inbox-delete src nonce.o)
+    (spawn-job (rap 3 'del:' who ':' nonce.o ~) (job-json src o))
   ?:  comet  (note-inbox 'inbox' | 'comet refused' who)
   ::  a ship with no account gets one on its first op, whatever the op
   ::  was; hello opens it itself
@@ -2954,8 +3070,48 @@
   ::  writer applies open-account first, then this stamp
   ;<  ~  bind:m  (poke-writer 0 (ship-op 'seen' src))
   (do-inbox-op src o)
-::  +do-inbox-op: the op, decoded, turned into writer pokes. This fiber
-::  writes no account state of its own and waits for nothing.
+::  +job-json: serialize a ship and inbox op for an ephemeral /jobs fiber
+::
+++  job-json
+  |=  [src=@p o=inbox-op:arm]
+  ^-  json
+  (pairs:enjs:format ~[['ship' s+(scot %p src)] ['op' (en-inbox:arm o)]])
+::  +spawn-job: run one HTTP-bound vendor inbox op in its own ephemeral
+::  fiber under /jobs/<hash> so slow Stripe/BTCPay/OpenRouter calls never
+::  block inbox.sig. Deterministic naming deduplicates concurrent retries.
+::
+++  spawn-job
+  |=  [key=@t job=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  nam=@ta  (scot %uv (end [3 8] (shax key)))
+  ;<  ex=?  bind:m  (peek-exists:io (rf 0 /jobs nam))
+  ?:  ex  (pure:m ~)
+  ;<  *  bind:m  (make-soft:io (rf 0 /jobs nam) |+[[[/ %json] job] ~])
+  (pure:m ~)
+::  +handle-job: execute one spawned inbox job at up=1; grubbery deletes
+::  the ephemeral /jobs/<id> file automatically when the fiber completes.
+::
+++  handle-job
+  |=  id=@ta
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  job=json  bind:m  (get-state-as:io json)
+  =/  src=(unit @p)  (slaw %p (gs:arm job 'ship'))
+  ?~  src  (pure:m ~)
+  =/  got  (de-inbox:arm (gj:arm job 'op'))
+  ?:  ?=(%| -.got)  (pure:m ~)
+  =/  o=inbox-op:arm  p.got
+  ?+  -.o  (pure:m ~)
+    %checkout             (inbox-checkout 1 u.src rail.o plan.o amount.o nonce.o)
+    %cancel-checkout      (inbox-cancel-checkout 1 u.src checkout.o)
+    %cancel-subscription  (inbox-cancel 1 u.src)
+    %lease                (inbox-lease 1 u.src)
+    %drop-lease           (inbox-drop-lease 1 u.src)
+    %delete-account       (inbox-delete 1 u.src nonce.o)
+  ==
+::  +do-inbox-op: the op, decoded, turned into writer pokes or spawned
+::  into /jobs when it talks to an external payment or provider rail.
 ::
 ++  do-inbox-op
   |=  [src=@p o=inbox-op:arm]
@@ -2976,13 +3132,13 @@
       %drop-key
     ;<  ~  bind:m  (poke-writer 0 (ship-id-op 'drop-key' src id.o))
     (note-inbox 'drop-key' & '' who)
-      %mint-key  (inbox-mint src name.o nonce.o)
-      %checkout  (inbox-checkout src rail.o plan.o amount.o nonce.o)
-      %cancel-subscription   (inbox-cancel src)
-      %lease                 (inbox-lease src)
-      %drop-lease            (inbox-drop-lease src)
-      %delete-account        (inbox-delete src nonce.o)
-      %cancel-checkout       (inbox-cancel-checkout src checkout.o)
+      %mint-key             (inbox-mint src name.o nonce.o)
+      %checkout             (spawn-job (rap 3 'chk:' who ':' nonce.o ~) (job-json src o))
+      %cancel-subscription  (spawn-job (rap 3 'csub:' who ~) (job-json src o))
+      %lease                (spawn-job (rap 3 'lse:' who ~) (job-json src o))
+      %drop-lease           (spawn-job (rap 3 'dlse:' who ~) (job-json src o))
+      %delete-account       (spawn-job (rap 3 'del:' who ':' nonce.o ~) (job-json src o))
+      %cancel-checkout      (spawn-job (rap 3 'cxl:' who ':' checkout.o ~) (job-json src o))
   ==
 ::  +inbox-delete: the customer asks for its account to go. Money
 ::  first: every open session and invoice is closed, a payment already
@@ -2992,22 +3148,22 @@
 ::  and answers the tombstone last.
 ::
 ++  inbox-delete
-  |=  [src=@p nonce=@t]
+  |=  [up=@ud src=@p nonce=@t]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
   ::  a delete already answered is answered: the customer resends until
   ::  it reads the tombstone, and an account opened again since must not
   ::  go with a resend, nor with another ship's guess at the nonce
-  ;<  tomb=json  bind:m  (read-json (rf 0 /tombstones (tombstone-name nonce)))
-  ?:  =(nonce (gs:arm tomb 'nonce'))  (note-inbox 'delete-account' & 'already answered' '')
+  ;<  tomb=json  bind:m  (read-json (rf up /tombstones (tombstone-name nonce)))
+  ?:  =(nonce (gs:arm tomb 'nonce'))  (note-inbox-at up 'delete-account' & 'already answered' '')
   ::  and a debt is not deleted with the account it is owed on
-  ;<  aj=json  bind:m  (read-json (rf 0 (acct-dir src) %'account.json'))
+  ;<  aj=json  bind:m  (read-json (rf up (acct-dir src) %'account.json'))
   =/  a=(unit account:arm)  (de-account:arm aj)
   ?:  &(?=(^ a) !(syn:si balance.u.a))
     =/  why=@t  'balance: below zero; top up to settle it, then delete'
     ;<  ~  bind:m
-      %+  poke-writer  0
+      %+  poke-writer  up
       %-  pairs:enjs:format
       :~  ['op' s+'tombstone']
           ['ship' s+who]
@@ -3015,11 +3171,11 @@
           ['deleted' b+|]
           ['why' s+why]
       ==
-    (note-inbox 'delete-account' | why who)
-  ;<  got=[ok=? why=@t]  bind:m  (settle-money 0 src)
+    (note-inbox-at up 'delete-account' | why who)
+  ;<  got=[ok=? why=@t]  bind:m  (settle-money up src)
   ?.  ok.got
     ;<  ~  bind:m
-      %+  poke-writer  0
+      %+  poke-writer  up
       %-  pairs:enjs:format
       :~  ['op' s+'tombstone']
           ['ship' s+who]
@@ -3027,9 +3183,9 @@
           ['deleted' b+|]
           ['why' s+why.got]
       ==
-    (note-inbox 'delete-account' | why.got who)
+    (note-inbox-at up 'delete-account' | why.got who)
   ;<  ~  bind:m
-    %+  poke-writer  0
+    %+  poke-writer  up
     %-  pairs:enjs:format
     :~  ['op' s+'delete-account']
         ['ship' s+who]
@@ -3037,7 +3193,7 @@
     ==
   ::  the ring row names no ship: the deletion is the last thing about
   ::  the ship this vendor keeps, and the writer scrubs the rest
-  (note-inbox 'delete-account' & '' '')
+  (note-inbox-at up 'delete-account' & '' '')
 ::  +settle-money: the money side of a deletion, in the order that
 ::  leaves the least undone when a step fails: sessions, invoices, the
 ::  lease key, then the Stripe Customer, which is the one step Stripe
@@ -3177,39 +3333,39 @@
 ::  that is going.
 ::
 ++  inbox-cancel-checkout
-  |=  [src=@p nonce=@t]
+  |=  [up=@ud src=@p nonce=@t]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  cj=json  bind:m  (read-json (rf 0 (acct-dir src) %'checkouts.json'))
+  ;<  cj=json  bind:m  (read-json (rf up (acct-dir src) %'checkouts.json'))
   =/  row=json  (gj:arm cj nonce)
-  ?.  ?=([%o *] row)  (note-inbox 'cancel-checkout' | 'no such checkout' who)
+  ?.  ?=([%o *] row)  (note-inbox-at up 'cancel-checkout' | 'no such checkout' who)
   =/  status=@t  (gs:arm row 'status')
   =/  url=@t  (gs:arm row 'url')
   ?:  =('processing' status)
     =/  why=@t  'a payment is already on its way'
     ;<  ~  bind:m
-      (recheck-checkout src nonce row url status (rap 3 'not cancelled: ' why ~) status)
-    (note-inbox 'cancel-checkout' | why who)
+      (recheck-checkout up src nonce row url status (rap 3 'not cancelled: ' why ~) status)
+    (note-inbox-at up 'cancel-checkout' | why who)
   ?.  =('pending' status)
-    (note-inbox 'cancel-checkout' | (rap 3 'not open: ' status ~) who)
-  ;<  s=settings:arm  bind:m  (settings-of 0)
+    (note-inbox-at up 'cancel-checkout' | (rap 3 'not open: ' status ~) who)
+  ;<  s=settings:arm  bind:m  (settings-of up)
   =/  rail=@t  (gs:arm row 'rail')
   =/  sid=@t  (gs:arm row 'sid')
   ;<  why=@t  bind:m
     ?:  =('' sid)  (pure:(fiber:fiber:nexus ,@t) '')
     ?:  =('stripe' rail)  (cancel-session s sid)
-    ?:  =('btcpay' rail)  (cancel-invoice src nonce row s sid)
+    ?:  =('btcpay' rail)  (cancel-invoice up src nonce row s sid)
     (pure:(fiber:fiber:nexus ,@t) '')
   ?.  =('' why)
     ;<  ~  bind:m
-      (recheck-checkout src nonce row url status (rap 3 'not cancelled: ' why ~) status)
-    (note-inbox 'cancel-checkout' | why who)
+      (recheck-checkout up src nonce row url status (rap 3 'not cancelled: ' why ~) status)
+    (note-inbox-at up 'cancel-checkout' | why who)
   ::  a BTCPay row was written by +cancel-invoice itself, before BTCPay
   ;<  ~  bind:m
     ?:  &(=('btcpay' rail) !=('' sid))  (pure:(fiber:fiber:nexus ,~) ~)
-    (recheck-checkout src nonce row '' 'cancelled' 'cancelled by the customer' 'pending')
-  (note-inbox 'cancel-checkout' & '' who)
+    (recheck-checkout up src nonce row '' 'cancelled' 'cancelled by the customer' 'pending')
+  (note-inbox-at up 'cancel-checkout' & '' who)
 ::  +cancel-session: a Stripe session expired so nobody can pay it.
 ::  Blank when it is gone or was already; one that completed first is
 ::  read back, and paid is the refusal.
@@ -3238,14 +3394,14 @@
 ::  back to pending and the caller writes why.
 ::
 ++  cancel-invoice
-  |=  [src=@p nonce=@t row=json s=settings:arm id=@t]
+  |=  [up=@ud src=@p nonce=@t row=json s=settings:arm id=@t]
   =/  m  (fiber:fiber:nexus ,@t)
   ^-  form:m
   ?:  |(=('' btcpay-url.s) =('' btcpay-store.s) =('' btcpay-key.s))
     (pure:m 'btcpay: not set')
   ;<  res=[status=@ud body=@t]  bind:m
-    %-  fetch
-    (invoice-get-request:abtc btcpay-url.s btcpay-store.s btcpay-key.s id)
+    %-  fetch-for
+    [(invoice-get-request:abtc btcpay-url.s btcpay-store.s btcpay-key.s id) ~s30]
   =/  gone=?  =(404 status.res)
   ?.  |(gone (two-xx status.res))  (pure:m (btcpay-why status.res body.res))
   =/  got  ?:(gone ~ (read-invoice:abtc body.res))
@@ -3253,25 +3409,25 @@
   =/  st=@t  ?~(got '' status.u.got)
   ?:  |(=('Settled' st) =('Processing' st))  (pure:m 'paid before the cancel arrived')
   ;<  ~  bind:m
-    (recheck-checkout src nonce row '' 'cancelled' 'cancelled by the customer' 'pending')
+    (recheck-checkout up src nonce row '' 'cancelled' 'cancelled by the customer' 'pending')
   ?:  |(gone =('Expired' st) =('Invalid' st))  (pure:m '')
   ;<  res=[status=@ud body=@t]  bind:m
-    %-  fetch
-    %-  invoice-status-request:abtc
-    [btcpay-url.s btcpay-store.s btcpay-key.s id 'Invalid']
+    %-  fetch-for
+    :-  (invoice-status-request:abtc btcpay-url.s btcpay-store.s btcpay-key.s id 'Invalid')
+    ~s30
   ?:  |((two-xx status.res) =(404 status.res))  (pure:m '')
   ;<  ~  bind:m
-    (recheck-checkout src nonce row (gs:arm row 'url') 'pending' '' 'cancelled')
+    (recheck-checkout up src nonce row (gs:arm row 'url') 'pending' '' 'cancelled')
   (pure:m (btcpay-why status.res body.res))
 ::  +recheck-checkout: one row's url, status and note rewritten by the
 ::  writer only while its status is still .was, so a payment that lands
 ::  between the read and this write is never overwritten
 ::
 ++  recheck-checkout
-  |=  [src=@p nonce=@t row=json url=@t status=@t note=@t was=@t]
+  |=  [up=@ud src=@p nonce=@t row=json url=@t status=@t note=@t was=@t]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  %+  poke-writer  0
+  %+  poke-writer  up
   %-  pairs:enjs:format
   :~  ['op' s+'set-checkout']
       ['ship' s+(scot %p src)]
@@ -3292,24 +3448,24 @@
 ::  what it already paid for is still its own until the period ends.
 ::
 ++  inbox-cancel
-  |=  src=@p
+  |=  [up=@ud src=@p]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  aj=json  bind:m  (read-json (rf 0 (acct-dir src) %'account.json'))
+  ;<  aj=json  bind:m  (read-json (rf up (acct-dir src) %'account.json'))
   =/  a=(unit account:arm)  (de-account:arm aj)
-  ?~  a  (note-inbox 'cancel-subscription' | 'no account' who)
+  ?~  a  (note-inbox-at up 'cancel-subscription' | 'no account' who)
   ?:  =('' stripe-subscription.u.a)
-    (note-inbox 'cancel-subscription' | 'no subscription' who)
-  ;<  s=settings:arm  bind:m  (settings-of 0)
+    (note-inbox-at up 'cancel-subscription' | 'no subscription' who)
+  ;<  s=settings:arm  bind:m  (settings-of up)
   ?:  =('' stripe-key.s)
-    (note-inbox 'cancel-subscription' | 'stripe_key: not set' who)
+    (note-inbox-at up 'cancel-subscription' | 'stripe_key: not set' who)
   ;<  res=[status=@ud body=@t]  bind:m
-    %-  fetch
-    (cancel-request:astripe stripe-url.s stripe-key.s stripe-subscription.u.a)
+    %-  fetch-for
+    [(cancel-request:astripe stripe-url.s stripe-key.s stripe-subscription.u.a) ~s30]
   ?.  (two-xx status.res)
-    (note-inbox 'cancel-subscription' | (stripe-why status.res body.res) who)
-  (note-inbox 'cancel-subscription' & 'cancels at period end' who)
+    (note-inbox-at up 'cancel-subscription' | (stripe-why status.res body.res) who)
+  (note-inbox-at up 'cancel-subscription' & 'cancels at period end' who)
 ::  +inbox-mint: a key minted for a customer ship, the same way the
 ::  owner's route mints one. The row goes to keys.json hashed; the
 ::  secret goes to pending.json and to the view, and nowhere else.
@@ -3336,6 +3492,7 @@
     :~  ['op' s+'add-key']
         ['ship' s+who]
         ['key' (en-key-row:arm k)]
+        ['quiet' b+&]
     ==
   ;<  ~  bind:m
     %+  poke-writer  0
@@ -3354,7 +3511,8 @@
 ::  view even when the answer is a refusal.
 ::
 ++  put-checkout
-  |=  $:  src=@p
+  |=  $:  up=@ud
+          src=@p
           nonce=@t
           rail=@t
           plan=@t
@@ -3367,7 +3525,7 @@
       ==
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  %+  poke-writer  0
+  %+  poke-writer  up
   %-  pairs:enjs:format
   :~  ['op' s+'set-checkout']
       ['ship' s+(scot %p src)]
@@ -3385,11 +3543,11 @@
 ::  every refusal below reads the same
 ::
 ++  refuse-checkout
-  |=  [src=@p nonce=@t rail=@t plan=@t amount=@ud expires=@da status=@t why=@t]
+  |=  [up=@ud src=@p nonce=@t rail=@t plan=@t amount=@ud expires=@da status=@t why=@t]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  ;<  ~  bind:m  (put-checkout src nonce rail plan amount '' '' expires status why)
-  (note-inbox 'checkout' | why (scot %p src))
+  ;<  ~  bind:m  (put-checkout up src nonce rail plan amount '' '' expires status why)
+  (note-inbox-at up 'checkout' | why (scot %p src))
 ::  +public-of: where a customer reaches this vendor over HTTP
 ::
 ++  public-of
@@ -3401,15 +3559,15 @@
 ::  rail and a real BTCPay invoice on the bitcoin one.
 ::
 ++  inbox-checkout
-  |=  [src=@p rail=@t plan=@t amount=@ud nonce=@t]
+  |=  [up=@ud src=@p rail=@t plan=@t amount=@ud nonce=@t]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  cj=json  bind:m  (read-json (rf 0 (acct-dir src) %'checkouts.json'))
+  ;<  cj=json  bind:m  (read-json (rf up (acct-dir src) %'checkouts.json'))
   =/  cm=(map @t json)  ?:(?=([%o *] cj) p.cj ~)
   ::  a nonce already here answers the row that is already here
-  ?:  (~(has by cm) nonce)  (note-inbox 'checkout' & 'already open' who)
-  ;<  s=settings:arm  bind:m  (settings-of 0)
+  ?:  (~(has by cm) nonce)  (note-inbox-at up 'checkout' & 'already open' who)
+  ;<  s=settings:arm  bind:m  (settings-of up)
   ;<  now=@da  bind:m  get-time:io
   ::  how long a checkout stays open is the rail's own setting, since a
   ::  card session and a bitcoin invoice do not live alike
@@ -3421,7 +3579,7 @@
   ::  be credit for nothing, spent on the owner's provider keys
   ?:  &(?=(%stub mode.s) !=(src our) !stub-open.s)
     %-  refuse-checkout
-    [src nonce rail plan amount expires 'refused' 'this vendor takes no payments yet']
+    [up src nonce rail plan amount expires 'refused' 'this vendor takes no payments yet']
   ?:  ?=(%stub mode.s)
     =/  url=@t
       %^  rap  3  (public-of s)
@@ -3431,22 +3589,22 @@
           nonce
       ==
     ;<  ~  bind:m
-      (put-checkout src nonce rail plan amount url '' expires 'pending' '')
-    (note-inbox 'checkout' & '' who)
-  ?:  =('stripe' rail)  (stripe-checkout src s plan amount nonce card)
-  ?:  =('btcpay' rail)  (btcpay-checkout src s plan amount nonce coin)
+      (put-checkout up src nonce rail plan amount url '' expires 'pending' '')
+    (note-inbox-at up 'checkout' & '' who)
+  ?:  =('stripe' rail)  (stripe-checkout up src s plan amount nonce card)
+  ?:  =('btcpay' rail)  (btcpay-checkout up src s plan amount nonce coin)
   %-  refuse-checkout
-  [src nonce rail plan amount expires 'refused' 'rail: stripe or btcpay']
+  [up src nonce rail plan amount expires 'refused' 'rail: stripe or btcpay']
 ::  +stripe-checkout: the live card rail. Every 400-class refusal is a
 ::  row with status refused and a note naming the field, since the
 ::  customer reads the view and nothing else.
 ::
 ++  stripe-checkout
-  |=  [src=@p s=settings:arm plan=@t amount=@ud nonce=@t expires=@da]
+  |=  [up=@ud src=@p s=settings:arm plan=@t amount=@ud nonce=@t expires=@da]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  plans=(list plan:arm)  bind:m  (plans-of 0)
+  ;<  plans=(list plan:arm)  bind:m  (plans-of up)
   =/  row=(unit plan:arm)  ?:(=('' plan) ~ (find-plan:arm plans plan))
   =/  named=?  !=('' plan)
   =/  found=?  ?=(^ row)
@@ -3457,12 +3615,12 @@
     ?:  &(!named (lth amount min-topup.s))  'amount: below the minimum'
     ''
   ?.  =('' bad)
-    (refuse-checkout src nonce 'stripe' plan amount expires 'refused' bad)
+    (refuse-checkout up src nonce 'stripe' plan amount expires 'refused' bad)
   ::  one Customer per ship, made on the first live checkout and kept
   ::  on the account row from then on
-  ;<  cus=[ok=? id=@t why=@t]  bind:m  (stripe-customer-of src s)
+  ;<  cus=[ok=? id=@t why=@t]  bind:m  (stripe-customer-of up src s)
   ?.  ok.cus
-    (refuse-checkout src nonce 'stripe' plan amount expires 'refused' why.cus)
+    (refuse-checkout up src nonce 'stripe' plan amount expires 'refused' why.cus)
   =/  base=@t  (public-of s)
   =/  success=@t
     (rap 3 base '/apps/armillary/pay/return?ship=' (url-encode:ahttp who) ~)
@@ -3481,7 +3639,7 @@
           cancel
           secs
       ==
-    (finish-checkout src nonce plan amount expires req)
+    (finish-checkout up src nonce plan amount expires req)
   ?:  ?=(%topup kind.u.row)
     =/  req=request:http
       %-  topup-request:astripe
@@ -3495,10 +3653,10 @@
           cancel
           secs
       ==
-    (finish-checkout src nonce plan price.u.row expires req)
+    (finish-checkout up src nonce plan price.u.row expires req)
   ?:  =('' stripe-price.u.row)
     %-  refuse-checkout
-    [src nonce 'stripe' plan amount expires 'refused' 'plan: not on Stripe yet']
+    [up src nonce 'stripe' plan amount expires 'refused' 'plan: not on Stripe yet']
   =/  req=request:http
     %-  subscription-request:astripe
     :*  stripe-url.s
@@ -3510,23 +3668,23 @@
         success
         cancel
     ==
-  (finish-checkout src nonce plan price.u.row expires req)
+  (finish-checkout up src nonce plan price.u.row expires req)
 ::  +stripe-customer-of: the account's Stripe Customer, made on Stripe
 ::  when the row has none yet. A create that fails refuses the checkout
 ::  the way any other Stripe failure does: a session opened without the
 ::  Customer would strand the ship on a second buyer.
 ::
 ++  stripe-customer-of
-  |=  [src=@p s=settings:arm]
+  |=  [up=@ud src=@p s=settings:arm]
   =/  m  (fiber:fiber:nexus ,[ok=? id=@t why=@t])
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  aj=json  bind:m  (read-json (rf 0 (acct-dir src) %'account.json'))
+  ;<  aj=json  bind:m  (read-json (rf up (acct-dir src) %'account.json'))
   =/  a=(unit account:arm)  (de-account:arm aj)
   ?:  ?&(?=(^ a) !=('' stripe-customer.u.a))
     (pure:m [& stripe-customer.u.a ''])
   ;<  res=[status=@ud body=@t]  bind:m
-    (fetch (customer-request:astripe stripe-url.s stripe-key.s who))
+    (fetch-for (customer-request:astripe stripe-url.s stripe-key.s who) ~s30)
   ?.  (two-xx status.res)
     (pure:m [| '' (stripe-why status.res body.res)])
   =/  got=(unit @t)  (read-id:astripe body.res)
@@ -3534,7 +3692,7 @@
   ?.  =(who (gs:arm (gj:arm (fall (de:json:html body.res) ~) 'metadata') 'ship'))
     (pure:m [| '' 'stripe answered for another customer'])
   ;<  ~  bind:m
-    %+  poke-writer  0
+    %+  poke-writer  up
     %-  pairs:enjs:format
     :~  ['op' s+'set-stripe-customer']
         ['ship' s+who]
@@ -3548,11 +3706,11 @@
 ::  else.
 ::
 ++  btcpay-checkout
-  |=  [src=@p s=settings:arm plan=@t amount=@ud nonce=@t expires=@da]
+  |=  [up=@ud src=@p s=settings:arm plan=@t amount=@ud nonce=@t expires=@da]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  plans=(list plan:arm)  bind:m  (plans-of 0)
+  ;<  plans=(list plan:arm)  bind:m  (plans-of up)
   =/  row=(unit plan:arm)  ?:(=('' plan) ~ (find-plan:arm plans plan))
   =/  named=?  !=('' plan)
   =/  found=?  ?=(^ row)
@@ -3570,7 +3728,7 @@
     ?:  &(!named (lth amount min-topup.s))  'amount: below the minimum'
     ''
   ?.  =('' bad)
-    (refuse-checkout src nonce 'btcpay' plan amount expires 'refused' bad)
+    (refuse-checkout up src nonce 'btcpay' plan amount expires 'refused' bad)
   ::  a top-up plan's price is the amount; a bare amount is its own
   =/  micro=@ud  ?~(row amount price.u.row)
   =/  base=@t  (public-of s)
@@ -3593,60 +3751,55 @@
         back
         btcpay-minutes.s
     ==
-  (finish-btc-checkout src nonce plan micro expires req)
+  (finish-btc-checkout up src nonce plan micro expires req)
 ::  +finish-btc-checkout: the call to BTCPay and the row it leaves
 ::  behind. The checkout link is the page that offers both rails.
 ::
 ++  finish-btc-checkout
-  |=  [src=@p nonce=@t plan=@t amount=@ud expires=@da req=request:http]
+  |=  [up=@ud src=@p nonce=@t plan=@t amount=@ud expires=@da req=request:http]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  res=[status=@ud body=@t]  bind:m  (fetch req)
+  ;<  res=[status=@ud body=@t]  bind:m  (fetch-for req ~s30)
   ?.  (two-xx status.res)
     =/  why=@t  (btcpay-why status.res body.res)
-    (refuse-checkout src nonce 'btcpay' plan amount expires 'refused' why)
+    (refuse-checkout up src nonce 'btcpay' plan amount expires 'refused' why)
   =/  got  (read-invoice:abtc body.res)
   ?~  got
     %-  refuse-checkout
-    [src nonce 'btcpay' plan amount expires 'refused' 'btcpay answered no invoice']
+    [up src nonce 'btcpay' plan amount expires 'refused' 'btcpay answered no invoice']
   ?.  &(=(who ship.u.got) =(nonce nonce.u.got))
     %-  refuse-checkout
-    [src nonce 'btcpay' plan amount expires 'refused' 'btcpay answered for another checkout; try again']
+    [up src nonce 'btcpay' plan amount expires 'refused' 'btcpay answered for another checkout; try again']
   ;<  ~  bind:m
     %-  put-checkout
-    [src nonce 'btcpay' plan amount link.u.got id.u.got expires 'pending' '']
-  (note-inbox 'checkout' & '' who)
-::  +finish-checkout: the call to Stripe and the row it leaves behind
-::
-::    ponytail: this fetch runs in the inbox fiber, so every other
-::    customer's op waits behind it for as long as the rail takes, up
-::    to two minutes, on Stripe and on BTCPay alike. One spawned fiber
-::    per op is the upgrade; one slow call blocking the queue is the
-::    price until a vendor has enough customers to feel it.
+    [up src nonce 'btcpay' plan amount link.u.got id.u.got expires 'pending' '']
+  (note-inbox-at up 'checkout' & '' who)
+::  +finish-checkout: the call to Stripe and the row it leaves behind.
+::  Runs inside an ephemeral /jobs fiber so other customers never wait.
 ::
 ++  finish-checkout
-  |=  [src=@p nonce=@t plan=@t amount=@ud expires=@da req=request:http]
+  |=  [up=@ud src=@p nonce=@t plan=@t amount=@ud expires=@da req=request:http]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  who=@t  (scot %p src)
-  ;<  res=[status=@ud body=@t]  bind:m  (fetch req)
+  ;<  res=[status=@ud body=@t]  bind:m  (fetch-for req ~s30)
   ?.  (two-xx status.res)
     =/  why=@t  (stripe-why status.res body.res)
-    (refuse-checkout src nonce 'stripe' plan amount expires 'refused' why)
+    (refuse-checkout up src nonce 'stripe' plan amount expires 'refused' why)
   =/  got  (read-session:astripe body.res)
   ?~  got
     %-  refuse-checkout
-    [src nonce 'stripe' plan amount expires 'refused' 'stripe answered no session']
+    [up src nonce 'stripe' plan amount expires 'refused' 'stripe answered no session']
   ::  an answer is matched to its request by order alone, so a session
   ::  made for another ship is a late answer to another call
   ?.  =(who ship.u.got)
     %-  refuse-checkout
-    [src nonce 'stripe' plan amount expires 'refused' 'stripe answered for another checkout; try again']
+    [up src nonce 'stripe' plan amount expires 'refused' 'stripe answered for another checkout; try again']
   ;<  ~  bind:m
     %-  put-checkout
-    [src nonce 'stripe' plan amount url.u.got id.u.got expires 'pending' '']
-  (note-inbox 'checkout' & '' who)
+    [up src nonce 'stripe' plan amount url.u.got id.u.got expires 'pending' '']
+  (note-inbox-at up 'checkout' & '' who)
 ::  ==  the tick: the vendor's housekeeping
 ::
 ::  +tick-round: a pass, then ten minutes or a prod, then again. A
@@ -3763,7 +3916,7 @@
             &(force !=('given back' err) !=('dropped by the owner' err))
         ==  ==
       (tick-leases t.ships now force paying)
-    ;<  ~  bind:m  (inbox-lease i.ships)
+    ;<  ~  bind:m  (inbox-lease 0 i.ships)
     (tick-leases t.ships now force paying)
   ?:  &(!force (lth now (add checked.u.held ~m9)))
     (tick-leases t.ships now force paying)
@@ -3830,7 +3983,7 @@
   ?~  vendor
     ::  a delete op names its vendor itself: it is sent, and its answer
     ::  read, whether or not this ship still has a vendor
-    ;<  queued=?  bind:m  (client-deletes began)
+    ;<  del=[queued=? aborted=?]  bind:m  (client-deletes began)
     ;<  after=(unit @p)  bind:m  (vendor-of 0)
     ?.  =(vendor after)  $
     ::  a ship with no vendor waits, but not forever: the prod that
@@ -3838,7 +3991,7 @@
     ::  and then only a second look finds it. A delete op still queued
     ::  is looked after every minute.
     ;<  now=@da  bind:m  get-time:io
-    ;<  ~  bind:m  (set-timer:io /idle (add now ?:(queued ~m1 ~m5)))
+    ;<  ~  bind:m  (set-timer:io /idle (add now ?:(queued.del ~m1 ~m5)))
     ;<  *  bind:m  (take-wake /idle)
     ;<  ~  bind:m  (cancel-timer:io /idle)
     $
@@ -3847,13 +4000,13 @@
   ;<  ~  bind:m  (client-pass u.vendor)
   ;<  after=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(vendor after)  $
-  ;<  queued=?  bind:m  (client-deletes began)
+  ;<  del=[queued=? aborted=?]  bind:m  (client-deletes began)
   ;<  after2=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(vendor after2)  $
   ;<  fresh-op=?  bind:m  (has-unsent-ops began)
-  ?:  fresh-op  $
+  ?:  |(fresh-op aborted.del)  $
   ;<  now=@da  bind:m  get-time:io
-  ;<  ~  bind:m  (set-timer:io /tick (add now ?:(queued ~m1 ~m5)))
+  ;<  ~  bind:m  (set-timer:io /tick (add now ?:(queued.del ~m1 ~m5)))
   ;<  ~  bind:m  (take-fresh-prod began)
   ;<  ~  bind:m  (cancel-timer:io /tick)
   $
@@ -3903,18 +4056,71 @@
   ::  wait will take is dropped (+take-poke-quiet via +take-wake)
   ;<  [* =sage:tarball]  bind:m  (take-wake /tick)
   ?:  =([/ %timer-wake] p.sage)  (pure:m ~)
-  =/  at=(unit @da)
+  =/  jon=(unit json)
     ?.  =([/ %json] p.sage)  ~
-    =/  jon=(unit json)  (mole |.(!<(json q.sage)))
+    (mole |.(!<(json q.sage)))
+  ?:  ?&  ?=(^ jon)
+          (gb:arm u.jon 'checkout_done')
+          !(gb:arm u.jon 'peek')
+          !(gb:arm u.jon 'op')
+      ==
+    (take-fresh-prod began)
+  =/  at=(unit @da)
     ?~  jon  ~
     (slaw %da (gs:arm u.jon 'at'))
   ?:  &(?=(^ at) (lth u.at began))  (take-fresh-prod began)
   (pure:m ~)
+::  +wait-after-send: wait up to .span after firing ops so the vendor
+::  can write its view, waking at once if a vendor push, checkout push,
+::  new op or vendor abort arrives instead of sleeping the full window
+::
++$  wait-send-out  ?(%time %nudge %done %abort)
+++  wait-after-send
+  |=  [target=@p span=@dr since=@da]
+  =/  m  (fiber:fiber:nexus ,wait-send-out)
+  ^-  form:m
+  ;<  wir=wire  bind:m  (nonce:io /nap)
+  ;<  now=@da  bind:m  get-time:io
+  ;<  ~  bind:m  (set-timer:io wir (add now span))
+  ;<  out=wait-send-out  bind:m
+    |=  input:fiber:nexus
+    :+  ~  q.state
+    ?+  in  [%skip ~]
+        ~  [%wait ~]
+        [~ %poke * *]
+      ?:  (is-abort-for target sage.u.in)  [%done %abort]
+      ?:  =([/ %timer-wake] p.sage.u.in)
+        ?.(=(wir !<(path q.sage.u.in)) [%skip ~] [%done %time])
+      ?.  =([/ %json] p.sage.u.in)  [%skip ~]
+      =/  jon=(unit json)  (mole |.(!<(json q.sage.u.in)))
+      ?~  jon  [%skip ~]
+      =/  at=(unit @da)  (slaw %da (gs:arm u.jon 'at'))
+      ?:  &(?=(^ at) (lth u.at since))  [%skip ~]
+      ?:  (gb:arm u.jon 'checkout_done')  [%done %done]
+      ?:  (gb:arm u.jon 'nudge')  [%done %nudge]
+      [%skip ~]
+    ==
+  ;<  ~  bind:m  (cancel-timer:io wir)
+  (pure:m out)
+::  +all-nonces-gone: true when every op in .todo had a nonce of its own
+::  and every one of them has already been dropped from client.json
+::
+++  all-nonces-gone
+  |=  todo=(list [nonce=@t row=json])
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  ?~  todo  (pure:m |)
+  ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
+  =/  ops=json  (gj:arm cj 'ops')
+  =/  om=(map @t json)  ?:(?=([%o *] ops) p.ops ~)
+  %-  pure:m
+  %+  levy  `(list [nonce=@t row=json])`todo
+  |=  [n=@t j=json]
+  &(!=('' (gs:arm (gj:arm j 'payload') 'nonce')) !(~(has by om) n))
 ::  +client-pass: one round with the vendor. Send every op not yet sent,
-::  read the view once and take what it holds for us, then take the
-::  sends' acks. The view goes first: an ack only says the op landed,
-::  and waiting for it put a whole round trip to the vendor in front of
-::  the answer.
+::  wait briefly (waking at once on a vendor push), read the view if not
+::  already satisfied by a direct checkout push, then settle any sends
+::  still in client.json with a short ack deadline.
 ::
 ++  client-pass
   |=  vendor=@p
@@ -3946,15 +4152,19 @@
       &(?=(^ sat) (gth now (add u.sat ~m2)))
     |=  [a=[n=@t j=json] b=[n=@t j=json]]
     (lth (fall (gt:arm j.a 'at') *@da) (fall (gt:arm j.b 'at') *@da))
+  ;<  sent-at=@da  bind:m  get-time:io
   ;<  sent=(list sending)  bind:m  (fire-queued vendor todo)
-  ::  the vendor's own writer runs only after our poke has landed and
-  ::  its rail has answered, so a pass that sent something looks a
-  ::  moment later rather than reading the account as it was before
-  ::  the op. ponytail: a fixed two seconds; a peek that still misses
-  ::  is followed by the next pass, which a waiting route prods
-  ;<  ~  bind:m  ?~(todo (pure:(fiber:fiber:nexus ,~) ~) (nap ~s2))
+  ;<  woke=wait-send-out  bind:m
+    ?~  todo  (pure:(fiber:fiber:nexus ,wait-send-out) %time)
+    (wait-after-send vendor ~s2 sent-at)
   ;<  cur=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(`vendor cur)  (cancel-sent sent)
+  ::  if a direct checkout push already answered and dropped every op we
+  ::  just sent, skip the redundant remote view peek
+  ;<  pushed=?  bind:m
+    ?.  =(%done woke)  (pure:(fiber:fiber:nexus ,?) |)
+    (all-nonces-gone todo)
+  ?:  pushed  (cancel-sent sent)
   ;<  t0=@da  bind:m  get-time:io
   ;<  got=(unit json)  bind:m  (peek-view vendor)
   ;<  t1=@da  bind:m  get-time:io
@@ -3990,17 +4200,14 @@
       ;<  *  bind:n  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] pay])
       (pure:n ~)
     ;<  ws=[w=wire tw=wire]  bind:n
-      (remote-poke-fire vendor [%& armillary-instance:arm %'inbox.sig'] pay)
+      (remote-poke-fire-for vendor [%& armillary-instance:arm %'inbox.sig'] pay ~s4)
     (pure:n `ws)
   ;<  rest=(list sending)  bind:m  (fire-queued vendor t.todo)
   (pure:m [[nonce.i.todo pay row.i.todo wires] rest])
-::  +settle-sent: each op fired this pass, once its ack or its thirty
-::  seconds are in. A timeout answers yes, since grubbery's remote acks
-::  can go unseen and a poke that timed out usually landed; the view is
-::  the truth. A refused op stays unsent, so the next pass sends it
-::  again. A taken op is marked sent, unless the view already showed it
-::  and +absorb-view dropped it; one with no nonce of its own can never
-::  show in the view, so it is dropped.
+::  +settle-sent: each op fired this pass, once its ack or its short
+::  deadline is in. An op already answered and dropped from client.json
+::  cancels its timer at once without waiting. A refused op stays unsent,
+::  so the next pass sends it again.
 ::
 ++  cancel-sent
   |=  sent=(list sending)
@@ -4019,6 +4226,16 @@
   ;<  cur=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(`vendor cur)  (cancel-sent sent)
   =/  f=sending  i.sent
+  ::  if absorb-view or a direct checkout push already dropped this
+  ::  nonced op, cancel its timer and skip awaiting its ack
+  ;<  cj0=json  bind:m  (read-json (rf 0 / %'client.json'))
+  =/  has-nonce=?  !=('' (gs:arm pay.f 'nonce'))
+  =/  still=?  ?=([%o *] (gj:arm (gj:arm cj0 'ops') nonce.f))
+  ?:  &(has-nonce !still)
+    ;<  ~  bind:m
+      ?~  wires.f  (pure:(fiber:fiber:nexus ,~) ~)
+      (cancel-timer:io tw.u.wires.f)
+    (settle-sent vendor t.sent)
   ;<  ok=?  bind:m
     ?~  wires.f  (pure:(fiber:fiber:nexus ,?) &)
     (remote-poke-await vendor u.wires.f)
@@ -4027,7 +4244,7 @@
   ;<  ~  bind:m
     =/  n  (fiber:fiber:nexus ,~)
     ?.  ok  (pure:n ~)
-    ?:  =('' (gs:arm pay.f 'nonce'))
+    ?.  has-nonce
       (poke-writer 0 (pairs:enjs:format ~[['op' s+'drop-op'] ['nonce' s+nonce.f]]))
     ;<  cj=json  bind:n  (read-json (rf 0 / %'client.json'))
     =/  held=json  (gj:arm (gj:arm cj 'ops') nonce.f)
@@ -4050,20 +4267,20 @@
 ::
 ++  client-deletes
   |=  began=@da
-  =/  m  (fiber:fiber:nexus ,?)
+  =/  m  (fiber:fiber:nexus ,[queued=? aborted=?])
   ^-  form:m
   ;<  cj=json  bind:m  (read-json (rf 0 / %'client.json'))
   =/  ops=json  (gj:arm cj 'ops')
   =/  om=(map @t json)  ?:(?=([%o *] ops) p.ops ~)
   =/  rows=(list [nonce=@t row=json])
     (skim ~(tap by om) |=([n=@t j=json] !=('' (gs:arm j 'vendor'))))
-  ;<  ~  bind:m  (delete-each began rows)
-  (pure:m ?=(^ rows))
+  ;<  aborted=?  bind:m  (delete-each began rows)
+  (pure:m [?=(^ rows) aborted])
 ++  delete-each
   |=  [began=@da rows=(list [nonce=@t row=json])]
-  =/  m  (fiber:fiber:nexus ,~)
+  =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
-  ?~  rows  (pure:m ~)
+  ?~  rows  (pure:m |)
   =/  n=@t  nonce.i.rows
   =/  row=json  row.i.rows
   =/  vendor=(unit @p)  (slaw %p (gs:arm row 'vendor'))
@@ -4085,48 +4302,54 @@
           ['ship' s+(scot %p u.vendor)]
       ==
     (delete-each began t.rows)
-  ;<  ~  bind:m
-    ?:  (gb:arm row 'done')  (drop-answered n row)
+  ;<  aborted=?  bind:m
+    ?:  (gb:arm row 'done')
+      ;<  ~  bind:(fiber:fiber:nexus ,?)  (drop-answered n row)
+      (pure:(fiber:fiber:nexus ,?) |)
     ::  fire the resend without blocking 30s on its poke ack; cancel the
     ::  unused timer immediately since nothing awaits that ack, and let
     ::  the tombstone peek (interruptible by a vendor-scoped abort prod)
     ::  collect the answer
-    ;<  our=@p  bind:m  get-our:io
-    ;<  ~  bind:m
+    ;<  our=@p  bind:(fiber:fiber:nexus ,?)  get-our:io
+    ;<  ~  bind:(fiber:fiber:nexus ,?)
       ?:  =(u.vendor our)
-        ;<  *  bind:m  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] (gj:arm row 'payload')])
-        (pure:m ~)
-      ;<  ws=[w=wire tw=wire]  bind:m
+        ;<  *  bind:(fiber:fiber:nexus ,~)  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] (gj:arm row 'payload')])
+        (pure:(fiber:fiber:nexus ,~) ~)
+      ;<  ws=[w=wire tw=wire]  bind:(fiber:fiber:nexus ,~)
         (remote-poke-fire u.vendor [%& armillary-instance:arm %'inbox.sig'] (gj:arm row 'payload'))
       (cancel-timer:io tw.ws)
-    ;<  got=(unit json)  bind:m  (peek-tombstone u.vendor n)
-    ?~  got  (pure:(fiber:fiber:nexus ,~) ~)
-    %+  poke-writer  0
-    %-  pairs:enjs:format
-    :~  ['op' s+'answer-op']
-        ['nonce' s+n]
-        ['deleted' b+(gb:arm u.got 'deleted')]
-        ['why' s+(gs:arm u.got 'why')]
-    ==
+    ;<  res=[got=(unit json) aborted=?]  bind:(fiber:fiber:nexus ,?)  (peek-tombstone u.vendor n)
+    ;<  ~  bind:(fiber:fiber:nexus ,?)
+      ?~  got.res  (pure:(fiber:fiber:nexus ,~) ~)
+      %+  poke-writer  0
+      %-  pairs:enjs:format
+      :~  ['op' s+'answer-op']
+          ['nonce' s+n]
+          ['deleted' b+(gb:arm u.got.res 'deleted')]
+          ['why' s+(gs:arm u.got.res 'why')]
+      ==
+    (pure:(fiber:fiber:nexus ,?) aborted.res)
+  ?:  aborted  (pure:m &)
   ;<  fresh-op=?  bind:m  (has-unsent-ops began)
-  ?:  fresh-op  (pure:m ~)
+  ?:  fresh-op  (pure:m &)
   (delete-each began t.rows)
 ::  +peek-tombstone: a delete op's answer on the vendor, or ~ while
 ::  there is none. Our own ship is read locally.
 ::
 ++  peek-tombstone
   |=  [vendor=@p nonce=@t]
-  =/  m  (fiber:fiber:nexus ,(unit json))
+  =/  m  (fiber:fiber:nexus ,[got=(unit json) aborted=?])
   ^-  form:m
   =/  name=@ta  (tombstone-name nonce)
   ;<  our=@p  bind:m  get-our:io
   ?:  =(vendor our)
     ;<  jon=json  bind:m  (read-json (rf 0 /tombstones name))
-    (pure:m ?:(=('' (gs:arm jon 'nonce')) ~ `jon))
+    (pure:m [?:(=('' (gs:arm jon 'nonce')) ~ `jon) |])
   =/  road=road:tarball  [%& %& (weld armillary-instance:arm /tombstones) name]
-  ;<  vw=(unit view:nexus)  bind:m  (peek-remote-wait vendor road)
-  ?.  ?=([~ %file *] vw)  (pure:m ~)
-  (pure:m (sang-json sang.u.vw))
+  ;<  res=[got=(unit view:nexus) timed-out=? aborted=?]  bind:m
+    (peek-remote-for vendor road ~s20)
+  ?.  ?=([~ %file *] got.res)  (pure:m [~ aborted.res])
+  (pure:m [(sang-json sang.u.got.res) aborted.res])
 ::  +drop-answered: an answered delete op nobody collected within a
 ::  minute, which is what a 202 leaves behind. A refusal is noted here,
 ::  since the route that would have said so has long since answered.
@@ -4187,15 +4410,20 @@
   ?:  =(vendor our)
     ;<  jon=json  bind:m  (read-json (rf 0 (acct-dir our) %'view.json'))
     (pure:m (view-doc jon))
-  ::  status.json is one round trip; a vendor from before it has only the
-  ::  whole view, and refuses the read of status.json at once
+  ::  status.json is one round trip; an older vendor without status.json
+  ::  returns a miss or veto at once. Do not fall back to view.json on a
+  ::  timeout: trying a larger file after a timeout only doubles the stall.
   =/  dir=path  (weld armillary-instance:arm (acct-dir our))
-  ;<  vw=(unit view:nexus)  bind:m  (peek-remote-wait vendor [%& %& dir %'status.json'])
+  ;<  r1=[got=(unit view:nexus) timed-out=? aborted=?]  bind:m
+    (peek-remote-for vendor [%& %& dir %'status.json'] ~s15)
   ;<  cur=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(`vendor cur)  (pure:m ~)
   ;<  vw=(unit view:nexus)  bind:m
-    ?:  ?=([~ %file *] vw)  (pure:(fiber:fiber:nexus ,(unit view:nexus)) vw)
-    (peek-remote-wait vendor [%& %& dir %'view.json'])
+    ?:  ?=([~ %file *] got.r1)  (pure:(fiber:fiber:nexus ,(unit view:nexus)) got.r1)
+    ?:  |(timed-out.r1 aborted.r1)  (pure:(fiber:fiber:nexus ,(unit view:nexus)) ~)
+    ;<  r2=[got=(unit view:nexus) timed-out=? aborted=?]  bind:(fiber:fiber:nexus ,(unit view:nexus))
+      (peek-remote-for vendor [%& %& dir %'view.json'] ~s15)
+    (pure:(fiber:fiber:nexus ,(unit view:nexus)) got.r2)
   ?.  ?=([~ %file *] vw)  (pure:m ~)
   =/  jon=(unit json)  (sang-json sang.u.vw)
   ?~  jon  (pure:m ~)
@@ -6296,7 +6524,6 @@
   =/  before=(set @t)  (sy (turn held |=(k=held-key:arm id.k)))
   ;<  n=@t  bind:m  fresh-nonce
   ;<  ~  bind:m  (queue-at n (en-inbox:arm [%mint-key name n]))
-  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+(scot %p u.vendor)]]))
   ;<  got=(unit held-key:arm)  bind:m  (await-key before 30)
   ?~  got
     %^  send-json  eyre-id  202
@@ -6331,7 +6558,9 @@
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ?.  =(0 (mod left 3))  (pure:m ~)
-  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+  ;<  vendor=(unit @p)  bind:m  (vendor-of 1)
+  ?~  vendor  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+(scot %p u.vendor)]]))
 ::  +serve-my-revoke: the vendor is told to revoke it and this ship
 ::  forgets it at once, so a key that is gone here is gone here even if
 ::  the vendor is down
@@ -6368,11 +6597,10 @@
   ?~  vendor  (send-err eyre-id 409 'vendor: not set')
   ;<  n=@t  bind:m  fresh-nonce
   ;<  ~  bind:m  (queue-at n (en-inbox:arm [%checkout rail plan amount n]))
-  ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+(scot %p u.vendor)]]))
   ?:  &((has-key:arm jon 'wait') !(gb:arm jon 'wait'))
     %^  send-json  eyre-id  202
     (pairs:enjs:format ~[['pending' b+&] ['nonce' s+n]])
-  ;<  got=(unit json)  bind:m  (await-checkout n 30)
+  ;<  got=(unit json)  bind:m  (await-checkout n 60)
   ?~  got
     %^  send-json  eyre-id  202
     (pairs:enjs:format ~[['pending' b+&] ['nonce' s+n]])
@@ -6532,8 +6760,12 @@
   =/  row=json  (gj:arm (gj:arm doc 'checkouts') n)
   ?:  ?=([%o *] row)  (pure:m `row)
   ?:  =(0 left)  (pure:m ~)
-  ;<  ~  bind:m  (nudge left)
-  ;<  ~  bind:m  (nap ~s1)
+  ;<  ~  bind:m
+    ?.  &(=(0 (mod left 12)) (lth left 55))  (pure:(fiber:fiber:nexus ,~) ~)
+    ;<  vendor=(unit @p)  bind:(fiber:fiber:nexus ,~)  (vendor-of 1)
+    ?~  vendor  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+    (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+(scot %p u.vendor)]]))
+  ;<  ~  bind:m  (nap (div ~s1 2))
   (await-checkout n (dec left))
 ::  +vendor-catalog: the vendor's public catalog, read live. Our own
 ::  ship is read locally; another ship is peeked, which needs the
@@ -8355,8 +8587,6 @@
   ^-  form:m
   ;<  n=@t  bind:m  fresh-nonce
   ;<  ~  bind:m  (queue-at n (en-inbox:arm [%checkout rail plan amount n]))
-  ;<  ~  bind:m
-    (prod-client (pairs:enjs:format ~[['peek' b+&] ['abort' b+&] ['vendor' s+(scot %p vendor)]]))
   ?.  wait
     %^  send-json  eyre-id  202
     %-  pairs:enjs:format
@@ -8366,7 +8596,7 @@
         ['pending' b+&]
         ['nonce' s+n]
     ==
-  ;<  got=(unit json)  bind:m  (await-checkout n 30)
+  ;<  got=(unit json)  bind:m  (await-checkout n 60)
   ?~  got
     %^  send-json  eyre-id  202
     %-  pairs:enjs:format

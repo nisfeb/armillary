@@ -297,14 +297,16 @@
     return apiJson('/usage' + (opts.fresh ? '?fresh=1' : ''));
   }
 
-  function pollCheckout(nonce, onStatus, signal) {
+  function pollCheckout(nonce, onStatus, signal, rail) {
     var t0 = Date.now();
     var polls = 0;
+    var noun = rail === 'btcpay' ? 'invoice' : 'checkout link';
     return new Promise(function (resolve, reject) {
       function step() {
         if (signal && signal.aborted) return reject(new Error('cancelled'));
         polls++;
-        apiJson('/checkout/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1'))
+        var nudge = (polls === 5 || polls === 12 || polls === 25 || polls === 45) ? '?nudge=1' : '';
+        apiJson('/checkout/' + encodeURIComponent(nonce) + nudge)
           .then(function (p) {
             if (signal && signal.aborted) return reject(new Error('cancelled'));
             if (p.phase === 'answered') return resolve(p);
@@ -312,9 +314,9 @@
               return reject(new Error('Checkout timed out waiting for vendor. Open Armillary to check status.'));
             }
             if (onStatus) {
-              onStatus(p.phase === 'sent' ? 'Waiting for checkout link...' : 'Sending order to vendor...');
+              onStatus(p.phase === 'sent' ? 'Waiting for ' + noun + '...' : 'Sending order to vendor...');
             }
-            setTimeout(step, 1500);
+            setTimeout(step, 1000);
           })
           .catch(reject);
       }
@@ -362,12 +364,15 @@
         return res;
       }
       if (res.method === 'checkout' && res.nonce) {
+        var rRail = res.rail || rail || 'stripe';
+        var openLabel = rRail === 'btcpay' ? 'Open invoice' : 'Open checkout';
+        var readyMsg = rRail === 'btcpay' ? 'Invoice ready.' : 'Checkout ready.';
         if (webUrl(res.url)) {
           if (tab) { try { tab.location.replace(webUrl(res.url)); } catch (_) {} }
-          onStatus('Checkout ready.', '', { url: webUrl(res.url), label: 'Open checkout' });
+          onStatus(readyMsg, 'ok', { url: webUrl(res.url), label: openLabel });
           return res;
         }
-        return pollCheckout(res.nonce, onStatus, opts.signal).then(function (p) {
+        return pollCheckout(res.nonce, onStatus, opts.signal, rRail).then(function (p) {
           var url = webUrl(p.url);
           if (!url || p.status === 'refused' || p.status === 'unavailable') {
             if (tab) { try { tab.close(); } catch (_) {} }
@@ -375,11 +380,11 @@
           }
           if (tab) {
             try { tab.location.replace(url); } catch (_) {}
-            onStatus('Checkout opened in a new tab. Balance updates automatically.', '', { url: url, label: 'Open checkout' });
+            onStatus('Checkout opened in a new tab. Balance updates automatically.', 'ok', { url: url, label: openLabel });
           } else {
-            onStatus('Checkout ready.', '', { url: url, label: 'Open checkout' });
+            onStatus(readyMsg, 'ok', { url: url, label: openLabel });
           }
-          return { ok: true, method: 'checkout', rail: res.rail || 'stripe', nonce: res.nonce, url: url, status: p.status };
+          return { ok: true, method: 'checkout', rail: rRail, nonce: res.nonce, url: url, status: p.status };
         });
       }
       if (tab) { try { tab.close(); } catch (_) {} }
@@ -428,10 +433,12 @@
     var destroyed = false;
     var watchTimer = null;
     var pollTimer = null;
+    var busyTick = null;
     var abortCtrl = null;
 
     function stopWatch() {
       if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
+      if (busyTick) { clearInterval(busyTick); busyTick = null; }
       if (abortCtrl) { try { abortCtrl.abort(); } catch (_) {} abortCtrl = null; }
     }
 
@@ -534,20 +541,24 @@
       var beforeBal = data ? Number(data.balance || 0) : 0;
       var linked = !!(data && data.topup && data.topup.stored_card && data.topup.stored_card.linked);
       var rail = explicitRail || state.rail || (linked ? 'stored-card' : 'stripe');
-      var useCheckoutTab = rail === 'stripe' || rail === 'btcpay' || (!linked && rail === 'auto');
-      var tab = null;
-      if (useCheckoutTab) {
-        try {
-          tab = window.open('', '_blank');
-          if (tab) { tab.opener = null; tab.document.title = 'Armillary Checkout'; }
-        } catch (_) { tab = null; }
-      }
+      var startedAt = Date.now();
+      var baseMsg = rail === 'stored-card' ? 'Charging saved card...'
+        : (rail === 'btcpay' ? 'Generating Bitcoin invoice...' : 'Generating checkout...');
       state.busy = true;
       state.fallbackAmount = 0;
       state.statusTone = '';
       state.statusHtml = '';
-      state.statusText = rail === 'stored-card' ? 'Charging saved card...' : 'Opening checkout...';
+      state.statusText = baseMsg + ' (0 s)';
       draw();
+      if (busyTick) { clearInterval(busyTick); busyTick = null; }
+      busyTick = setInterval(function () {
+        if (destroyed || !state.busy) return;
+        state.statusText = baseMsg + ' (' + Math.round((Date.now() - startedAt) / 1000) + ' s)';
+        draw();
+      }, 1000);
+      function stopBusyTick() {
+        if (busyTick) { clearInterval(busyTick); busyTick = null; }
+      }
 
       abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var idemKey = rail === 'stored-card' || rail === 'auto' ? nextIdemKey(amountMicro) : '';
@@ -555,22 +566,24 @@
         amount: amountMicro,
         rail: rail,
         idempotencyKey: idemKey,
-        openWindow: tab,
         signal: abortCtrl ? abortCtrl.signal : undefined,
         onStatus: function (msg, tone, link) {
           if (destroyed) return;
           state.statusTone = tone || '';
           if (link && webUrl(link.url)) {
+            stopBusyTick();
             state.statusText = '';
             state.statusHtml = esc(msg) + ' <a href="' + esc(webUrl(link.url)) + '" target="_blank" rel="noopener">' + esc(link.label || 'Open') + '</a>';
           } else {
+            baseMsg = msg;
             state.statusHtml = '';
-            state.statusText = msg;
+            state.statusText = state.busy ? (msg + ' (' + Math.round((Date.now() - startedAt) / 1000) + ' s)') : msg;
           }
           draw();
         },
       }).then(function (res) {
         if (destroyed) return;
+        stopBusyTick();
         state.busy = false;
         if (res && res.method === 'stored-card' && res.status === 'paid') {
           writeSharedIdem(null);
@@ -596,6 +609,7 @@
         }
       }).catch(function (err) {
         if (destroyed) return;
+        stopBusyTick();
         state.busy = false;
         state.statusTone = 'bad';
         state.statusHtml = '';

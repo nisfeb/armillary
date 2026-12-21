@@ -3800,4 +3800,107 @@
   ^-  json
   =/  rows=(list json)  (prune-topup-budget doc now)
   [%a (skip rows |=(r=json =(idem (gs r 'idem'))))]
+::  ==  direct checkout push and bounded status view
+::
+::  +de-pushed-checkout: validate and normalize a checkout row pushed
+::  by our vendor inside a nudge poke, or ~ when malformed
+::
+++  de-pushed-checkout
+  |=  jon=json
+  ^-  (unit [nonce=@t row=json])
+  ?.  ?=([%o *] jon)  ~
+  =/  nonce=@t  (gs jon 'nonce')
+  ?:  |(=('' nonce) (gth (met 3 nonce) max-id))  ~
+  =/  status=@t  (gs jon 'status')
+  ?:  |(=('' status) (gth (met 3 status) max-id))  ~
+  =/  url=@t  (gs jon 'url')
+  ?:  (gth (met 3 url) max-pay-url)  ~
+  =/  sid=@t  (gs jon 'sid')
+  ?:  (gth (met 3 sid) max-name)  ~
+  =/  intent=@t  (gs jon 'intent')
+  ?:  (gth (met 3 intent) max-name)  ~
+  =/  note=@t  (gs jon 'note')
+  ?:  (gth (met 3 note) max-url)  ~
+  =/  row=json
+    %-  pairs:enjs:format
+    :~  ['nonce' s+nonce]
+        ['rail' s+(gs jon 'rail')]
+        ['plan' s+(gs jon 'plan')]
+        ['amount' (en-num (gn jon 'amount'))]
+        ['url' s+url]
+        ['sid' s+sid]
+        ['intent' s+intent]
+        ['expires' s+(gs jon 'expires')]
+        ['status' s+status]
+        ['note' s+note]
+    ==
+  `[nonce row]
+::  +merge-checkout-view: merge one pushed checkout row into the stored
+::  view, bumping rev when newer and stamping fetched
+::
+++  merge-checkout-view
+  |=  [view=json nonce=@t row=json rev=@ud now=@da]
+  ^-  json
+  =/  vm=(map @t json)  ?:(?=([%o *] view) p.view ~)
+  =/  cj=json  (gj view 'checkouts')
+  =/  cm=(map @t json)  ?:(?=([%o *] cj) p.cj ~)
+  =/  cur-rev=@ud  (gn view 'rev')
+  =/  next-rev=@ud  ?:((gth rev cur-rev) rev cur-rev)
+  =.  vm  (~(put by vm) 'checkouts' [%o (~(put by cm) nonce row)])
+  =?  vm  (gth next-rev 0)  (~(put by vm) 'rev' (en-num next-rev))
+  [%o (~(put by vm) 'fetched' (en-time now))]
+::  +preserve-newer-checkouts: keep pushed checkouts from .old when an
+::  in-flight peek returned an older revision of the same account
+::
+++  preserve-newer-checkouts
+  |=  [old=json fresh=json]
+  ^-  json
+  ?.  &(?=([%o *] old) ?=([%o *] fresh))  fresh
+  =/  os=@t  (gs old 'ship')
+  =/  fs=@t  (gs fresh 'ship')
+  ?.  |(=('' os) =(os fs))  fresh
+  =/  or=@ud  (gn old 'rev')
+  =/  fr=@ud  (gn fresh 'rev')
+  ?.  &((gth or fr) (lth (sub or fr) 100))  fresh
+  =/  oc=json  (gj old 'checkouts')
+  ?.  ?=([%o *] oc)  fresh
+  =/  fc=json  (gj fresh 'checkouts')
+  =/  fcm=(map @t json)  ?:(?=([%o *] fc) p.fc ~)
+  =/  merged=(map @t json)  (~(uni by fcm) p.oc)
+  :-  %o
+  %-  ~(gas by p.fresh)
+  :~  ['checkouts' [%o merged]]
+      ['rev' (en-num or)]
+  ==
+::  +trim-status-checkouts: strip long checkout URLs from closed rows
+::  in status.json so the status payload stays under grubbery's 8 KB
+::  inline limit; open rows keep their URLs intact
+::
+++  trim-status-checkouts
+  |=  cj=json
+  ^-  json
+  ?.  ?=([%o *] cj)  cj
+  :-  %o
+  %-  ~(urn by p.cj)
+  |=  [k=@t row=json]
+  ^-  json
+  ?.  ?=([%o *] row)  row
+  =/  st=@t  (gs row 'status')
+  ?:  |(=('pending' st) =('processing' st))  row
+  [%o (~(put by p.row) 'url' s+'')]
+::  +fit-status-json: keep status.json safely below grubbery's 8192-byte
+::  inline peek limit so remote reads stay single-RTT. When large,
+::  shrinks the status ledger list (history.json still carries all 50).
+::
+++  fit-status-json
+  |=  sj=json
+  ^-  json
+  ?.  ?=([%o *] sj)  sj
+  ?:  (lte (met 3 (jam sj)) 7.200)  sj
+  =/  rows=(list json)  (ga sj 'ledger')
+  =/  s10=json  [%o (~(put by p.sj) 'ledger' a+(scag 10 rows))]
+  ?:  (lte (met 3 (jam s10)) 7.200)  s10
+  =/  s5=json  [%o (~(put by p.sj) 'ledger' a+(scag 5 rows))]
+  ?:  (lte (met 3 (jam s5)) 7.200)  s5
+  [%o (~(put by p.sj) 'ledger' a+~)]
 --
