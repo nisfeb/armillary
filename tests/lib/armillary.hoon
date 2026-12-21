@@ -1876,6 +1876,38 @@
         ['checkouts' [%o ~]]
     ==
   =/  reset-res=json  (preserve-newer-checkouts:arm old-high reset-peek)
+  ::  finding 1a: peeked paid row (rev 7) gets row_rev stamped, so a
+  ::  delayed rev 5 pending push cannot downgrade it back to pending
+  =/  peeked-paid=json
+    %-  stamp-checkout-revs:arm
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 7)]
+        ['checkouts' (pairs:enjs:format ~[['n1' paid-row]])]
+    ==
+  =/  after-delayed-push=json
+    ?~  ok  ~
+    (merge-checkout-view:arm peeked-paid '~syx' 'n1' row.u.ok 5 t0)
+  ::  finding 1b: peeked n1=pending at rev 4 + push for n2 at rev 6
+  ::  followed by in-flight peek at rev 5 with n1=paid keeps n1=paid AND n2
+  =/  peek4=json
+    %-  stamp-checkout-revs:arm
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 4)]
+        ['checkouts' (pairs:enjs:format ~[['n1' (pairs:enjs:format ~[['nonce' s+'n1'] ['status' s+'pending'] ['url' s+'https://pay/1']])]])]
+    ==
+  =/  old6=json  (merge-checkout-view:arm peek4 '~syx' 'n2' other-row 6 t0)
+  =/  peek5=json
+    %-  pairs:enjs:format
+    :~  ['ship' s+'~dyr']
+        ['vendor' s+'~syx']
+        ['rev' (en-num:arm 5)]
+        ['checkouts' (pairs:enjs:format ~[['n1' paid-row]])]
+    ==
+  =/  merged56=json  (preserve-newer-checkouts:arm old6 peek5)
   ::  trim-status-checkouts keeps pending and processing URLs, clears closed URLs
   =/  checkouts=json
     %-  pairs:enjs:format
@@ -1960,6 +1992,11 @@
     ::  rev gap >= 100 does NOT carry old checkouts
     (expect-eq !>(1) !>((gn:arm reset-res 'rev')))
     (expect !>(!(has-key:arm (gj:arm reset-res 'checkouts') 'n1')))
+    ::  finding 1a: peeked paid row keeps paid despite delayed rev 5 pending push
+    (expect-eq !>('paid') !>((gs:arm (gj:arm (gj:arm after-delayed-push 'checkouts') 'n1') 'status')))
+    ::  finding 1b: rev 5 peek n1=paid beats rev 4 peeked n1=pending even after rev 6 push for n2
+    (expect-eq !>('paid') !>((gs:arm (gj:arm (gj:arm merged56 'checkouts') 'n1') 'status')))
+    (expect-eq !>('https://btcpay.example/i/n2') !>((gs:arm (gj:arm (gj:arm merged56 'checkouts') 'n2') 'url')))
     ::  trim-status-checkouts keeps pending and processing URLs, clears closed URLs
     (expect-eq !>('https://pay/open') !>((gs:arm (gj:arm trimmed 'p1') 'url')))
     (expect-eq !>('https://pay/proc') !>((gs:arm (gj:arm trimmed 'p2') 'url')))
@@ -1968,9 +2005,10 @@
     (expect !>((gth (met 3 (jam big-sj)) 7.200)))
     (expect !>((lte (met 3 (jam fitted)) 7.200)))
     (expect !>((lth (lent (ga:arm fitted 'ledger')) 20)))
-    ::  fit-status-json trims extra open checkout URLs while keeping ledger rows
+    ::  fit-status-json trims extra open checkout URLs while keeping ledger rows and newest open pay link
     (expect !>((gth (met 3 (jam big-co-sj)) 7.200)))
     (expect !>((lte (met 3 (jam fitted-co)) 7.200)))
     (expect-eq !>(5) !>((lent (ga:arm fitted-co 'ledger'))))
+    (expect !>(!=('' (gs:arm (gj:arm (gj:arm fitted-co 'checkouts') 'c4') 'url'))))
   ==
 --

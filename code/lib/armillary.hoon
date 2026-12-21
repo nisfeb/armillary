@@ -3867,6 +3867,26 @@
   =?  vm  !=('' vendor)  (~(put by vm) 'vendor' s+vendor)
   =?  vm  (gth next-rev 0)  (~(put by vm) 'rev' (en-num next-rev))
   [%o (~(put by vm) 'fetched' (en-time now))]
+::  +stamp-checkout-revs: stamp each checkout row in a view that has no
+::  row_rev with the view's rev so later out-of-order pushes and
+::  in-flight peeks compare per-row revisions accurately
+::
+++  stamp-checkout-revs
+  |=  view=json
+  ^-  json
+  ?.  ?=([%o *] view)  view
+  =/  rev=@ud  (gn view 'rev')
+  ?:  =(0 rev)  view
+  =/  cj=json  (gj view 'checkouts')
+  ?.  ?=([%o *] cj)  view
+  =/  stamped=(map @t json)
+    %-  ~(urn by p.cj)
+    |=  [k=@t row=json]
+    ^-  json
+    ?.  ?=([%o *] row)  row
+    ?:  (gth (gn row 'row_rev') 0)  row
+    [%o (~(put by p.row) 'row_rev' (en-num rev))]
+  [%o (~(put by p.view) 'checkouts' [%o stamped])]
 ::  +preserve-newer-checkouts: keep pushed checkouts from .old when an
 ::  in-flight peek returned an older revision of the same vendor and
 ::  account, comparing per-row revisions so newer rows always win
@@ -3874,31 +3894,32 @@
 ++  preserve-newer-checkouts
   |=  [old=json fresh=json]
   ^-  json
-  ?.  &(?=([%o *] old) ?=([%o *] fresh))  fresh
+  =/  f0=json  (stamp-checkout-revs fresh)
+  ?.  &(?=([%o *] old) ?=([%o *] f0))  f0
   =/  ov=@t  (gs old 'vendor')
-  =/  fv=@t  (gs fresh 'vendor')
-  ?:  &(!=('' ov) !=('' fv) !=(ov fv))  fresh
+  =/  fv=@t  (gs f0 'vendor')
+  ?:  &(!=('' ov) !=('' fv) !=(ov fv))  f0
   =/  os=@t  (gs old 'ship')
-  =/  fs=@t  (gs fresh 'ship')
-  ?.  |(=('' os) =(os fs))  fresh
+  =/  fs=@t  (gs f0 'ship')
+  ?.  |(=('' os) =(os fs))  f0
   =/  or=@ud  (gn old 'rev')
-  =/  fr=@ud  (gn fresh 'rev')
-  ?.  &((gth or fr) (lth (sub or fr) 100))  fresh
+  =/  fr=@ud  (gn f0 'rev')
+  ?.  &((gth or fr) (lth (sub or fr) 100))  f0
   =/  oc=json  (gj old 'checkouts')
-  ?.  ?=([%o *] oc)  fresh
-  =/  fc=json  (gj fresh 'checkouts')
+  ?.  ?=([%o *] oc)  f0
+  =/  fc=json  (gj f0 'checkouts')
   =/  fcm=(map @t json)  ?:(?=([%o *] fc) p.fc ~)
   =/  merged=(map @t json)
     %+  roll  ~(tap by p.oc)
     |=  [[k=@t orow=json] acc=_fcm]
     =/  frow=(unit json)  (~(get by acc) k)
     ?~  frow  (~(put by acc) k orow)
-    =/  orr=@ud  =/(r=@ud (gn orow 'row_rev') ?:((gth r 0) r or))
+    =/  orr=@ud  (gn orow 'row_rev')
     =/  frr=@ud  =/(r=@ud (gn u.frow 'row_rev') ?:((gth r 0) r fr))
-    ?:  (gte orr frr)  (~(put by acc) k orow)
+    ?:  (gth orr frr)  (~(put by acc) k orow)
     acc
   :-  %o
-  %-  ~(gas by p.fresh)
+  %-  ~(gas by p.f0)
   :~  ['checkouts' [%o merged]]
       ['rev' (en-num or)]
   ==
@@ -3938,7 +3959,7 @@
   =/  sorted=(list [k=@t exp=@t])
     %+  sort  open
     |=  [a=[k=@t exp=@t] b=[k=@t exp=@t]]
-    (gth (cmp-cord exp.a exp.b) 1)
+    !(aor exp.a exp.b)
   =/  kept=(set @t)
     (silt (turn (scag keep sorted) |=([k=@t exp=@t] k)))
   :-  %o
@@ -3948,22 +3969,10 @@
   ?.  ?=([%o *] row)  row
   ?:  (~(has in kept) k)  row
   [%o (~(put by p.row) 'url' s+'')]
-::  +cmp-cord: lexicographic byte comparison on UTF-8 cords (0 lt, 1 eq, 2 gt)
-::
-++  cmp-cord
-  |=  [a=@t b=@t]
-  ^-  @ud
-  =/  ta=tape  (trip a)
-  =/  tb=tape  (trip b)
-  |-
-  ?~  ta  ?~(tb 1 0)
-  ?~  tb  2
-  ?:  =(i.ta i.tb)  $(ta t.ta, tb t.tb)
-  ?:((lth i.ta i.tb) 0 2)
 ::  +fit-status-json: keep status.json safely below grubbery's 8192-byte
 ::  inline peek limit so remote reads stay single-RTT. Trims extra open
 ::  checkout URLs before shrinking the status ledger (history.json still
-::  carries all 50 rows).
+::  carries all 50 rows), and always keeps the newest open pay link.
 ::
 ++  fit-status-json
   |=  sj=json
@@ -3988,9 +3997,5 @@
   ?:  (lte (met 3 (jam c3)) 7.200)  c3
   =/  c4=json  (try 5 1)
   ?:  (lte (met 3 (jam c4)) 7.200)  c4
-  =/  c5=json  (try 5 0)
-  ?:  (lte (met 3 (jam c5)) 7.200)  c5
-  =/  c6=json  (try 0 1)
-  ?:  (lte (met 3 (jam c6)) 7.200)  c6
-  (try 0 0)
+  (try 0 1)
 --

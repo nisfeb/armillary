@@ -666,6 +666,7 @@
             state.statusTone = '';
             state.statusHtml = '';
             state.statusText = 'Click again to charge ' + formatUsd(pamt, false) + ' to your saved card.';
+            state.statusLive = state.statusText;
             draw();
           }
         } else {
@@ -690,6 +691,7 @@
         state.statusTone = 'bad';
         state.statusHtml = '';
         state.statusText = 'Enter a dollar amount above zero.';
+        state.statusLive = state.statusText;
         draw();
         return;
       }

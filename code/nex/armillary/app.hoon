@@ -591,7 +591,7 @@
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   ;<  ws=[w=wire tw=wire]  bind:m  (remote-poke-fire target lane jon)
-  ;<  res=poke-out  bind:m  (remote-poke-await target ws)
+  ;<  res=poke-out  bind:m  (remote-poke-await target w.ws tw.ws %.n)
   (pure:m !=(%nack res))
 ::  +remote-poke-fire: the poke sent and its thirty seconds started,
 ::  with the wires +remote-poke-await takes its answer on. Every wait in
@@ -645,7 +645,7 @@
 ::
 +$  poke-out  ?(%ack %nack %late)
 ++  remote-poke-await
-  |=  [target=@p w=wire tw=wire]
+  |=  [target=@p w=wire tw=wire wake=?]
   =/  m  (fiber:fiber:nexus ,poke-out)
   ^-  form:m
   ;<  res=poke-out  bind:m
@@ -660,7 +660,7 @@
       ?~(err.u.in [%wait ~] [%done %nack])
         [~ %poke * *]
       ?:  (is-abort-for target sage.u.in)  [%done %nack]
-      ?:  (is-wake-prod sage.u.in)  [%done %late]
+      ?:  &(wake (is-wake-prod sage.u.in))  [%done %late]
       ?:  =([/ %timer-wake] p.sage.u.in)
         ?.(=(tw !<(path q.sage.u.in)) [%skip ~] [%done %late])
       ?.  =([/ %poke-ack] p.sage.u.in)  [%skip ~]
@@ -2399,7 +2399,7 @@
     ?.  ?=([%o *] p.got)  p.got
     =/  m=(map @t json)  (~(put by p.p.got) 'fetched' (en-time:arm now))
     =?  m  !=('' src-v)  (~(put by m) 'vendor' s+src-v)
-    [%o m]
+    (stamp-checkout-revs:arm [%o m])
   =/  doc=json  (preserve-newer-checkouts:arm old doc0)
   ;<  ~  bind:m  (over:io (rf 0 / %'view.json') [[/ %json] doc])
   ::  the vendor's suggested models get a file of their own, with nothing
@@ -2547,6 +2547,15 @@
         ['at' (en-time:arm queued)]
         ['sent_at' ?.(sent.n ~ (en-time:arm now))]
     ==
+  ::  when queuing a new lease or drop-lease op, drop any older queued
+  ::  lease or drop-lease op so stale intent can never replay later
+  =/  op-kind=@t  (gs:arm payload.n 'op')
+  =?  om  &(!sent.n |(=('lease' op-kind) =('drop-lease' op-kind)))
+    %-  ~(gas by *(map @t json))
+    %+  skip  ~(tap by om)
+    |=  [k=@t j=json]
+    =/  ok=@t  (gs:arm (gj:arm j 'payload') 'op')
+    &(!=(k nonce.n) =('' (gs:arm j 'vendor')) |(=('lease' ok) =('drop-lease' ok)))
   =/  doc=json  (pairs:enjs:format ~[['ops' [%o (~(put by om) nonce.n row)]]])
   ;<  ~  bind:m  (over:io (rf 0 / %'client.json') [[/ %json] doc])
   ::  prod client.sig right after client.json is written so the client
@@ -4325,8 +4334,11 @@
     ?:  =(vendor our)
       ;<  *  bind:n  (poke-soft:io (rf 0 / %'inbox.sig') [[/ %json] pay])
       (pure:n ~)
+    ::  nonced ops (checkout, mint-key) get a short 4s ack deadline and
+    ::  early wake; nonceless ops wait up to 10s so late nacks are seen
+    =/  span=@dr  ?:(!=('' (gs:arm pay 'nonce')) ~s4 ~s10)
     ;<  ws=[w=wire tw=wire]  bind:n
-      (remote-poke-fire-for vendor [%& armillary-instance:arm %'inbox.sig'] pay ~s4)
+      (remote-poke-fire-for vendor [%& armillary-instance:arm %'inbox.sig'] pay span)
     (pure:n `ws)
   ;<  rest=(list sending)  bind:m  (fire-queued vendor t.todo)
   (pure:m [[nonce.i.todo pay row.i.todo wires] rest])
@@ -4364,13 +4376,16 @@
     (settle-sent vendor t.sent)
   ;<  res=poke-out  bind:m
     ?~  wires.f  (pure:(fiber:fiber:nexus ,poke-out) %ack)
-    (remote-poke-await vendor u.wires.f)
+    (remote-poke-await vendor w.u.wires.f tw.u.wires.f has-nonce)
   ;<  cur2=(unit @p)  bind:m  (vendor-of 0)
   ?.  =(`vendor cur2)  (cancel-sent t.sent)
   ;<  ~  bind:m
     =/  n  (fiber:fiber:nexus ,~)
     ?:  =(%nack res)  (pure:n ~)
-    ?:  &(!has-nonce =(%ack res))
+    ::  nonceless ops have no view entry to drop them later; after a
+    ::  full 10s ack wait without a nack, drop them (same as main) so a
+    ::  stale lease or drop-lease can never resend 2m later and flip state
+    ?.  has-nonce
       (poke-writer 0 (pairs:enjs:format ~[['op' s+'drop-op'] ['nonce' s+nonce.f]]))
     ;<  cj=json  bind:n  (read-json (rf 0 / %'client.json'))
     =/  held=json  (gj:arm (gj:arm cj 'ops') nonce.f)

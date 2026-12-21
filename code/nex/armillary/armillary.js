@@ -1770,18 +1770,18 @@
         checking = 0; last = Date.now(); waiting = '';
         var w = watched(), rows = d.checkouts || {}, said = '', cls = '', clearedBox = false;
         Object.keys(w).forEach(function (n) {
-          var r = rows[n] || {}, age = Date.now() - w[n], amt = '$' + dollars(r.amount);
-          if (r.status === 'paid') { said = 'Payment received: ' + amt + ' added.'; cls = 'pos'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
-          else if (r.status === 'failed') { said = 'The ' + amt + ' payment did not go through.'; cls = 'neg'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
-          else if (r.status === 'expired') { said = 'The ' + amt + ' checkout expired before it was paid.'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          var r = rows[n] || {}, age = Date.now() - w[n], amt = r.amount ? ('$' + dollars(r.amount) + ' ') : '';
+          if (r.status === 'paid') { said = 'Payment received: ' + (amt ? amt.trim() + ' added.' : 'balance updated.'); cls = 'pos'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'failed') { said = 'The ' + amt + 'payment did not go through.'; cls = 'neg'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
+          else if (r.status === 'expired') { said = 'The ' + amt + 'checkout expired before it was paid.'; delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
           else if (r.status === 'cancelled' || r.status === 'refused') { delete w[n]; if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; } }
           else if (r.status === 'processing') {
             if (age > 2 * 3600000) delete w[n];
-            else waiting = 'Bitcoin payment of ' + amt + ' seen; waiting for confirmations, usually ten to twenty minutes.';
+            else waiting = 'Bitcoin payment' + (amt ? ' of ' + amt.trim() : '') + ' seen; waiting for confirmations, usually ten to twenty minutes.';
           } else if (age > 15 * 60000) {
-            said = 'Stopped watching the ' + amt + ' checkout after fifteen minutes. Refresh reads the balance again.'; delete w[n];
+            said = 'Stopped watching the ' + amt + 'checkout after fifteen minutes. Refresh reads the balance again.'; delete w[n];
             if (activeCheckout && activeCheckout.nonce === n) { activeCheckout = null; clearedBox = true; }
-          } else if (!waiting) waiting = 'Waiting for your ' + amt + ' payment. It shows here as soon as ' + (myVendor || 'the vendor') + ' has it.';
+          } else if (!waiting) waiting = 'Waiting for your ' + amt + 'payment. It shows here as soon as ' + (myVendor || 'the vendor') + ' has it.';
         });
         if (clearedBox) syncCheckoutBox(false);
         setWatched(w);
