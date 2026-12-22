@@ -316,4 +316,95 @@ is(emptyDecCat.indexOf('data-tier="decision"') > 0 && emptyDecCat.indexOf('tier-
 is(jsSrc.indexOf("api('/settings').then(function (st)") > 0 && jsSrc.indexOf('Tiers saved, but decision provider failed:') > 0,
   'saveSuggested fetches fresh settings before PUT and surfaces partial failure clearly');
 
+// default ~nisfeb provider, lenient @p input normalization, and automated billing UI
+is(r.normalizeShipInput('nisfeb') === '~nisfeb' && r.normalizeShipInput('  ~RICSUL-BILWYT ') === '~ricsul-bilwyt' && r.normalizeShipInput('') === '',
+  'normalizeShipInput trims, lowercases, and adds leading ~ when omitted');
+var vcDef = r.vendorCard({ vendor: '~nisfeb', default_vendor: '~nisfeb', vendor_is_default: true }, '~nisfeb');
+is(vcDef.indexOf('default</span>') > 0 && vcDef.indexOf('data-reset-vendor') < 0,
+  'vendorCard marks ~nisfeb as default and omits reset button');
+var vcCustom = r.vendorCard({ vendor: '~syx', default_vendor: '~nisfeb', vendor_is_default: false }, '~syx');
+is(vcCustom.indexOf('custom override') > 0 && vcCustom.indexOf('data-reset-vendor="1"') > 0 && vcCustom.indexOf('Use default (~nisfeb)') > 0,
+  'vendorCard shows custom override badge and reset button for alternative providers');
+var vcEmpty = r.vendorCard({ vendor: '', default_vendor: '~nisfeb', vendor_is_default: false }, '');
+is(vcEmpty.indexOf('data-reset-vendor="1"') > 0, 'vendorCard offers Use default when vendor is cleared');
+var abHtml = r.autoBillingCard({
+  config: {
+    auto_topup: { enabled: true, threshold_micro: 2000000, amount_micro: 10000000, cooldown_minutes: 60 },
+    replenish: { enabled: true, mode: 'top_to', interval: 'monthly', interval_days: 30, amount_micro: 25000000, pause_when_subscribed: true },
+    caps: { max_single_micro: 50000000, max_daily_micro: 100000000, max_daily_count: 3, max_monthly_micro: 500000000, max_monthly_count: 20, max_consecutive_failures: 3 },
+  },
+  state: {
+    paused: true, pause_reason: 'card requires 3DS confirmation', pending_idem: 'autotop_1_2_1000', pending_amount: 10000000,
+    action_url: 'https://checkout.stripe.com/3ds', next_replenish_at: '2027-01-20T00:00:00Z', last_outcome: 'requires_action',
+    history: [{ at: '2026-12-21T12:00:00Z', kind: 'auto-topup', amount: 10000000, status: 'paid', note: '$10.00' }],
+  },
+  decision: { action: 'none', reason: 'card requires 3DS confirmation' },
+  host_billing: { linked: true },
+}, { vendor: '~nisfeb', free: false });
+is(abHtml.indexOf('id="auto-billing-card"') > 0 && abHtml.indexOf('Paused') > 0 && abHtml.indexOf('https://checkout.stripe.com/3ds') > 0 && abHtml.indexOf('data-resume-autobill="1"') > 0 && abHtml.indexOf('autotop_1_2_1000') > 0,
+  'autoBillingCard renders paused banner, safe 3DS link, pending key, and resume button');
+var abXss = r.autoBillingCard({
+  state: { paused: true, pause_reason: 'x', action_url: 'javascript:alert(1)' },
+  host_billing: { linked: true },
+}, { vendor: '~nisfeb', free: false });
+is(abXss.indexOf('javascript:') < 0, 'autoBillingCard rejects non-http action URLs');
+var abOff = r.autoBillingCard({ host_billing: { linked: true } }, { vendor: '~nisfeb', free: false });
+is(abOff.indexOf('status-pill is-off">Off<') > 0 && abOff.indexOf('is-empty') < 0,
+  'autoBillingCard renders neutral Off pill instead of red error pill when disabled');
+var abPend = r.autoBillingCard({
+  state: { paused: false, pending_idem: 'autotop_9_1_1000', pending_amount: 10000000 },
+  host_billing: { linked: true },
+}, { vendor: '~nisfeb', free: false });
+is(abPend.indexOf('Pending automated charge:') > 0 && abPend.indexOf('data-resume-autobill="1"') > 0,
+  'autoBillingCard surfaces pending alert and Resume button even before pause flag is set');
+is(r.autoBillingCard({}, { vendor: '~syx', free: true }) === '', 'autoBillingCard hides on free self-hosted ships');
+
+// Advanced section: simplified customer nav, routing, embedded views, loading/duplicate-view guards
+is(htmlSrc.indexOf('<a href="#account">Account</a>') > 0 && htmlSrc.indexOf('<a href="#advanced">Advanced</a>') > 0,
+  'customer nav shows Account and Advanced');
+var custNav = htmlSrc.slice(htmlSrc.indexOf('id="nav-customer"'), htmlSrc.indexOf('</nav>', htmlSrc.indexOf('id="nav-customer"')));
+var vendNav = htmlSrc.slice(htmlSrc.indexOf('id="nav-vendor"'), htmlSrc.indexOf('</nav>', htmlSrc.indexOf('id="nav-vendor"')));
+is(custNav.indexOf('#data') < 0 && custNav.indexOf('#keys') < 0 && custNav.indexOf('#catalog') < 0,
+  'Data, Keys, and Catalog moved out of top-level customer nav into Advanced');
+is(vendNav.indexOf('#providers') > 0 && vendNav.indexOf('#catalog') > 0 && vendNav.indexOf('#accounts') > 0 && vendNav.indexOf('#payments') > 0 && vendNav.indexOf('#data') > 0 && vendNav.indexOf('#report') > 0,
+  'provider nav carries all vendor views independently of customer nav');
+is(r.route('#advanced').name === 'advanced' && r.route('#advanced').tab === 'data', 'bare #advanced defaults to data tab');
+is(r.route('#advanced/keys').name === 'advanced' && r.route('#advanced/keys').tab === 'keys', '#advanced/keys routes to keys tab');
+is(r.route('#advanced/catalog').name === 'advanced' && r.route('#advanced/catalog').tab === 'catalog', '#advanced/catalog routes to catalog tab');
+is(r.route('#advanced/bogus').name === 'advanced' && r.route('#advanced/bogus').tab === 'data', 'unknown advanced subtab falls back to data');
+is(r.route('#keys').name === 'advanced' && r.route('#keys').tab === 'keys', 'legacy #keys deep-link routes into Advanced keys');
+var advKeys = r.advancedShell('keys', r.myKeys([{ id: 'k1', name: 'k', made: '2026-10-08T00:00:00Z' }], 'unavailable', null, null, { embedded: true }));
+is((advKeys.match(/<h1>/g) || []).length === 1 && advKeys.indexOf('href="#advanced/keys" aria-current="page"') > 0 && advKeys.indexOf('Could not read inference config right now') > 0,
+  'advancedShell renders single h1, marks active subtab, and surfaces unavailable inference config');
+var advCat = r.advancedShell('catalog', r.buyCatalog(pub, '', { embedded: true }));
+is((advCat.match(/<h1>/g) || []).length === 1 && advCat.indexOf('href="#advanced/catalog" aria-current="page"') > 0 && advCat.indexOf('data-advanced-tab="catalog"') > 0,
+  'advancedShell embeds Catalog without duplicate h1 and tags active advanced tab');
+var advCatLoad = r.advancedShell('catalog', r.advancedLoading('catalog'));
+var advCatErr = r.advancedShell('catalog', r.advancedError('catalog', 'vendor unreachable'));
+is(advCatLoad.indexOf('Loading vendor catalog') > 0 && advCatLoad.indexOf('API keys') < 0,
+  'Catalog loading state replaces Keys cleanly instead of duplicating Keys');
+is(advCatErr.indexOf('Could not load catalog') > 0 && advCatErr.indexOf('data-retry-advanced="catalog"') > 0,
+  'Catalog error state renders Retry button instead of leaving stale tab DOM');
+is(refreshBlock.indexOf('lastViewKey') > 0 && refreshBlock.indexOf('if (switched) draw(advancedShell(eff.tab, advancedLoading(eff.tab)))') > 0,
+  'refresh clears prior tab immediately on view switch');
+is(jsSrc.indexOf("if (!(eff.name === 'advanced' && eff.tab === 'keys')) custMinted = null;") > 0,
+  'custMinted survives refresh inside Advanced keys tab');
+is(jsSrc.indexOf("advBody && advBody.dataset.advancedTab === 'catalog'") > 0,
+  'Catalog live filter updates advanced-body without stripping Advanced tabs');
+
+// live balance refresh in Armillary UI and embeddable Grubbery widget
+is(r.freshness({ stale: 0, fetched: 'x', fetch_ms: 400 }).indexOf('Just now, in 0.4 s') === 0,
+  'freshness shows Just now immediately after a live refresh');
+is(jsSrc.indexOf('function refreshBalanceLive') > 0 && jsSrc.indexOf('dd && dd.refreshed === false') > 0 && jsSrc.indexOf('lastAutoBalanceRefreshAt') > 0 && jsSrc.indexOf('liveBalanceVendor') > 0 && jsSrc.indexOf('autoRefreshCooldownMs') > 0 && jsSrc.indexOf('manualBalanceRefreshing') > 0 && jsSrc.indexOf('manualRefreshSeq') > 0 && jsSrc.indexOf('myAutoBilling = null;') > 0,
+  'armillary.js deduplicates live balance refresh per vendor, backs off on failures, persists busy button across redraws, guards stale refresh sequence, clears myAutoBilling on vendor switch, and reports unreachable vendor honestly');
+is(typeof w.getBalance === 'function' && typeof w.refreshBalance === 'function',
+  'ArmillaryWidget exposes getBalance and refreshBalance for Grubbery AI interface');
+is(popLinked.indexOf('data-armw-refresh="1"') > 0 && popLinked.indexOf('Refresh') > 0,
+  'widget popover includes live Refresh button');
+var popRefreshing = w.renderPopover(wSample, { rail: 'stored-card', refreshing: true });
+is(popRefreshing.indexOf('data-armw-refresh="1"') > 0 && popRefreshing.indexOf('Refreshing...') > 0 && popRefreshing.indexOf('disabled') > 0,
+  'widget popover disables Refresh button while live refresh is in flight');
+is(widgetSrc.indexOf("'/balance/refresh'") > 0 && widgetSrc.indexOf('armillary:balance') > 0 && widgetSrc.indexOf('balanceDetail(d)') > 0 && widgetSrc.indexOf('refreshBalance: function') > 0,
+  'widget.js wires POST /balance/refresh, normalized armillary:balance event, and controller refreshBalance');
+
 console.log('render-check ok');

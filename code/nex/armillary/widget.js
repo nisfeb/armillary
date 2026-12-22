@@ -152,10 +152,13 @@
     var balText = d.balance_text || formatUsd(d.balance, !!d.free);
     var spentTxt = formatUsd(g.spent_30d || 0, false);
 
+    var refreshing = !!st.refreshing;
     var out = '<div class="armw-pop" role="dialog" aria-label="AI usage and top-up">';
     out += '<div class="armw-pop-head">';
     out += '<div><div class="armw-pop-title">AI Credits</div><div class="armw-pop-bal ' + toneClass(tone) + '">' + esc(balText) + '</div></div>';
-    out += '<div class="armw-pop-head-actions"><a class="armw-link" href="' + esc(appUrl) + '">Details</a>' +
+    out += '<div class="armw-pop-head-actions">' +
+      '<button type="button" class="armw-refresh" data-armw-refresh="1" data-armw-focus="refresh" title="Refresh balance"' + (refreshing ? ' disabled' : '') + '>' + (refreshing ? 'Refreshing...' : 'Refresh') + '</button>' +
+      '<a class="armw-link" href="' + esc(appUrl) + '">Details</a>' +
       '<button type="button" class="armw-close" data-armw-close="1" data-armw-focus="close" aria-label="Close">&times;</button></div>';
     out += '</div>';
 
@@ -241,6 +244,9 @@
       '.armw-pop-head-actions{display:flex;align-items:center;gap:8px;}',
       '.armw-link{font-size:12px;font-weight:600;color:var(--accent,#5b46c4);text-decoration:none;}',
       '.armw-link:hover{text-decoration:underline;}',
+      '.armw-refresh{appearance:none;border:1px solid var(--border-strong,rgba(20,22,28,.16));background:var(--surface-muted,#f2f1ec);color:var(--text-secondary,#5c6370);font:inherit;font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:7px;cursor:pointer;}',
+      '.armw-refresh:hover:not(:disabled){color:var(--text,#14161c);border-color:var(--accent-border,rgba(91,70,196,.24));}',
+      '.armw-refresh:disabled{opacity:.55;cursor:default;}',
       '.armw-close{appearance:none;border:none;background:var(--surface-muted,#f2f1ec);color:var(--text-secondary,#5c6370);width:24px;height:24px;border-radius:7px;font-size:16px;line-height:1;cursor:pointer;}',
       '.armw-close:hover{color:var(--text,#14161c);}',
       '.armw-gauge-wrap{display:flex;flex-direction:column;gap:5px;}',
@@ -295,6 +301,19 @@
   function getUsage(opts) {
     opts = opts || {};
     return apiJson('/usage' + (opts.fresh ? '?fresh=1' : ''));
+  }
+
+  function getBalance(opts) {
+    opts = opts || {};
+    return apiJson('/balance' + (opts.fresh ? '?fresh=1' : ''));
+  }
+
+  function refreshBalance() {
+    return apiJson('/balance/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
   }
 
   function pollCheckout(nonce, onStatus, signal, rail) {
@@ -404,6 +423,7 @@
     var state = {
       open: false,
       busy: false,
+      refreshing: false,
       loadError: false,
       rail: '',
       armedPreset: 0,
@@ -452,10 +472,35 @@
       }
     }
 
+    function balanceDetail(d) {
+      var bal = Number((d && d.balance) || 0);
+      var free = !!(d && d.free);
+      var configured = !!(d && d.configured);
+      var closed = !!(d && d.closed);
+      return {
+        self: (d && d.self) || '',
+        vendor: (d && d.vendor) || '',
+        configured: configured,
+        free: free,
+        closed: closed,
+        funded: !!(d && d.funded),
+        low_balance: (d && d.status) ? (d.status === 'low') : (!free && configured && !closed && bal > 0 && bal < 1000000),
+        balance: bal,
+        balance_text: (d && d.balance_text) || formatUsd(bal, free),
+        status: (d && d.status) || '',
+        lease: (d && d.lease) || null,
+        stale: Number((d && d.stale) || 0),
+        fetched: (d && d.fetched) || '',
+        refreshed: !!(d && d.refreshed),
+        usage: d,
+      };
+    }
+
     function notifyUsage(d) {
       if (typeof options.onUsage === 'function') options.onUsage(d);
       try {
         container.dispatchEvent(new CustomEvent('armillary:usage', { detail: d, bubbles: true }));
+        container.dispatchEvent(new CustomEvent('armillary:balance', { detail: balanceDetail(d), bubbles: true }));
       } catch (_) {}
     }
 
@@ -646,6 +691,33 @@
       } else if (d.armwRetry) {
         state.loadError = false;
         refresh(true);
+      } else if (d.armwRefresh) {
+        if (state.refreshing) return;
+        state.refreshing = true;
+        state.statusTone = '';
+        state.statusHtml = '';
+        state.statusText = 'Refreshing balance...';
+        state.statusLive = state.statusText;
+        draw();
+        // refresh(true) calls GET /api/usage?fresh=1, which runs the same live
+        // vendor lease reconciliation as POST /api/balance/refresh while also
+        // refreshing the 30-day gauge and top-up state in one round trip.
+        refresh(true).then(function (d) {
+          if (destroyed) return;
+          state.refreshing = false;
+          if (!d) {
+            state.statusTone = 'bad';
+            state.statusText = 'Could not refresh balance.';
+          } else if (d.refreshed === false) {
+            state.statusTone = 'bad';
+            state.statusText = 'Could not reach vendor; showing cached balance.';
+          } else {
+            state.statusTone = 'ok';
+            state.statusText = 'Balance refreshed.';
+          }
+          state.statusLive = state.statusText;
+          draw();
+        });
       } else if (d.armwClose) {
         closePopover(true);
       } else if (d.armwRail) {
@@ -728,6 +800,7 @@
 
     var ctrl = {
       refresh: refresh,
+      refreshBalance: function () { return refresh(true); },
       openTopUp: function () { state.open = true; draw(); refresh(false); },
       closeTopUp: function () { state.open = false; draw(); },
       setPosition: function (placement, align) {
@@ -761,6 +834,8 @@
     renderBadge: renderBadge,
     renderPopover: renderPopover,
     getUsage: getUsage,
+    getBalance: getBalance,
+    refreshBalance: refreshBalance,
     topUp: topUp,
     mount: mount,
   };

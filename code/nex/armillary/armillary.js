@@ -830,9 +830,35 @@
       }).join('') + '</tbody></table>';
   }
   var LEASE_NOTE = '<p class="muted">Under a lease your calls go straight to the provider, which reports what was spent every ten minutes but not the tokens or the model; that spend shows as <code>openrouter</code>.</p>';
+  var ADVANCED_TABS = [
+    ['data', 'Data'],
+    ['keys', 'Keys'],
+    ['catalog', 'Catalog'],
+  ];
+  function advancedShell(tab, bodyHtml) {
+    var cur = (tab === 'keys' || tab === 'catalog') ? tab : 'data';
+    var tabs = ADVANCED_TABS.map(function (t) {
+      var on = t[0] === cur;
+      return '<a href="#advanced/' + t[0] + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(t[1]) + '</a>';
+    }).join('');
+    return '<div class="advanced-head"><h1>Advanced</h1>' +
+      '<nav class="subnav" aria-label="Advanced sections">' + tabs + '</nav></div>' +
+      '<div id="advanced-body" data-advanced-tab="' + cur + '">' + bodyHtml + '</div>';
+  }
+  function advancedLoading(tab) {
+    var msg = tab === 'keys' ? 'Loading keys and inference config...'
+      : tab === 'catalog' ? 'Loading vendor catalog...'
+      : 'Loading usage data...';
+    return '<div class="card"><p class="muted">' + esc(msg) + '</p></div>';
+  }
+  function advancedError(tab, msg) {
+    var what = tab === 'keys' ? 'keys' : tab === 'catalog' ? 'catalog' : 'usage data';
+    return '<div class="card"><p class="neg">Could not load ' + esc(what) + ': ' + esc(msg || 'request failed') + '.</p>' +
+      '<p><button type="button" data-retry-advanced="' + esc(tab) + '">Retry</button></p></div>';
+  }
   // +myData: a customer's own use, from its account view
-  function myData(d, status) {
-    var out = '<h1>Data</h1>';
+  function myData(d, status, opts) {
+    var out = (opts && opts.embedded) ? '' : '<h1>Data</h1>';
     if (!d || !d.vendor) return out + '<div class="card"><p class="muted">Name a vendor on Account first; your use shows here once you buy from one.</p></div>';
     var u = d.daily;
     if (!u || !u.series) {
@@ -1207,7 +1233,8 @@
     if (!d || d.stale === undefined || !d.fetched) return 'Not read from the vendor yet. Refresh reads it now.';
     var s = Number(d.stale), age = s < 90 ? s + ' s' : Math.round(s / 60) + ' min';
     var took = d.fetch_ms ? ', in ' + (Number(d.fetch_ms) / 1000).toFixed(1) + ' s' : '';
-    return 'As of ' + esc(age) + ' ago' + took + '. Your ship rereads it every five minutes; Refresh reads it now.';
+    var when = s < 5 ? 'Just now' : ('As of ' + esc(age) + ' ago');
+    return when + took + '. Your ship rereads it every five minutes; Refresh reads it now.';
   }
   function reinsAccountCard(d, reins, provs, cat) {
     if (!reins || !reins.available) return '';
@@ -1230,15 +1257,113 @@
       '<p>Reins is installed on this ship (' + esc(sum) + '). Use your Reins models for this ship\'s own free inference with no API keys or per-token billing.</p>' +
       '<button data-use-reins="1">Use Reins models</button></div>';
   }
+  var DEFAULT_VENDOR = '~nisfeb';
+  function normalizeShipInput(raw) {
+    var s = String(raw === null || raw === undefined ? '' : raw).trim().toLowerCase();
+    if (!s) return '';
+    return s.charAt(0) === '~' ? s : '~' + s;
+  }
   function vendorCard(d, vendor) {
+    var defV = (d && d.default_vendor) || DEFAULT_VENDOR;
+    var isDef = !!(vendor && (d && d.vendor_is_default !== undefined ? d.vendor_is_default : vendor === defV));
+    var badge = !vendor
+      ? '<span class="muted">none set</span>'
+      : '<code>' + esc(vendor) + '</code> ' + (isDef ? '<span class="badge zdr">default</span>' : '<span class="badge">custom override</span>');
+    var rDis = manualBalanceRefreshing ? ' disabled' : '';
+    var rLbl = manualBalanceRefreshing ? 'Refreshing…' : 'Refresh';
     return '<div class="card"><h2>Vendor connection</h2><p>' +
-      (vendor ? '<code>' + esc(vendor) + '</code>' : '<span class="muted">none set</span>') +
+      badge +
       (vendor && d && d.stale !== undefined ? ' <span class="muted">read ' + esc(d.stale) + 's ago</span>' : '') +
       '</p><div class="inline">' +
-      '<div class="field"><label for="v-ship">Vendor ship</label>' +
-      '<input id="v-ship" value="' + esc(vendor) + '" placeholder="~wex"></div>' +
+      '<div class="field"><label for="v-ship">Vendor ship <span class="muted">(default ' + esc(defV) + ', leading ~ optional)</span></label>' +
+      '<input id="v-ship" value="' + esc(vendor) + '" placeholder="' + esc(defV) + '"></div>' +
       '<div class="field"><label>&nbsp;</label><button data-set-vendor="1">Save</button>' +
-      '<button data-refresh-view="1">Refresh</button></div></div></div>';
+      (!isDef ? '<button data-reset-vendor="1">Use default (' + esc(defV) + ')</button>' : '') +
+      '<button data-refresh-view="1"' + rDis + '>' + rLbl + '</button></div></div></div>';
+  }
+  function autoBillingCard(ab, d) {
+    if (!d || d.free || !d.vendor) return '';
+    var data = ab || {};
+    var cfg = data.config || {};
+    var tp = cfg.auto_topup || { enabled: false, threshold_micro: 2000000, amount_micro: 10000000, cooldown_minutes: 60 };
+    var rp = cfg.replenish || { enabled: false, mode: 'fixed', interval: 'monthly', interval_days: 30, amount_micro: 20000000, pause_when_subscribed: true };
+    var cp = cfg.caps || { max_single_micro: 50000000, max_daily_micro: 100000000, max_daily_count: 3, max_monthly_micro: 500000000, max_monthly_count: 20, max_consecutive_failures: 3 };
+    var st = data.state || {};
+    var dec = data.decision || {};
+    var hb = data.host_billing || (d && d.host_billing) || {};
+    var linked = !!hb.linked;
+    var anyOn = !!(tp.enabled || rp.enabled);
+    var hasPending = !!(st.pending_idem);
+    var pillCls = (st.paused || hasPending) ? 'is-low' : (!anyOn ? 'is-off' : (linked ? 'is-ok' : 'is-low'));
+    var pillText = st.paused ? 'Paused' : (hasPending ? 'Pending' : (!anyOn ? 'Off' : (linked ? 'Active' : 'Saved card required')));
+    var out = '<div class="card" id="auto-billing-card">' +
+      '<div class="ab-head"><h2>Automated billing &amp; replenishment</h2>' +
+      '<span class="status-pill ' + pillCls + '">' + esc(pillText) + '</span></div>';
+    if (!linked) {
+      out += '<p class="muted">Link a stored card via host billing to enable automatic charges. You can configure your rules and safety caps now.</p>';
+    }
+    if (st.paused || hasPending) {
+      var safeAct = webUrl(st.action_url);
+      out += '<div class="ab-alert" role="alert"><p><strong>' + (st.paused ? 'Automated billing is paused:' : 'Pending automated charge:') + '</strong> ' + esc(st.pause_reason || 'verify your balance before resuming') + '</p>' +
+        (hasPending ? '<p class="muted">Pending charge key: <code>' + esc(st.pending_idem) + '</code> ($' + esc(dollars(st.pending_amount || 0)) + '). Verify your balance before resuming.</p>' : '') +
+        (safeAct ? '<p><a class="btn primary" href="' + esc(safeAct) + '" target="_blank" rel="noopener">Complete card verification</a></p>' : '') +
+        '<button type="button" class="primary" data-resume-autobill="1">Resume automated billing</button></div>';
+    }
+    out += '<div class="ab-section">' +
+      '<label class="ab-toggle"><input type="checkbox" id="ab-topup-on"' + (tp.enabled ? ' checked' : '') + '> <strong>Auto top-up on low balance</strong></label>' +
+      '<div class="inline">' +
+      '<div class="field"><label for="ab-topup-threshold">When balance below ($)</label><input id="ab-topup-threshold" class="price" value="' + esc(dollars(tp.threshold_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-topup-amount">Top up amount ($)</label><input id="ab-topup-amount" class="price" value="' + esc(dollars(tp.amount_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-topup-cooldown">Cooldown (min, 15+)</label><input id="ab-topup-cooldown" type="number" min="15" max="10080" value="' + esc(tp.cooldown_minutes) + '"></div>' +
+      '</div></div>';
+    var isCustom = rp.interval === 'custom';
+    out += '<div class="ab-section">' +
+      '<label class="ab-toggle"><input type="checkbox" id="ab-rep-on"' + (rp.enabled ? ' checked' : '') + '> <strong>Scheduled replenishment / subscription refill</strong></label>' +
+      '<div class="inline">' +
+      '<div class="field"><label for="ab-rep-mode">Rule mode</label><select id="ab-rep-mode">' +
+      '<option value="fixed"' + (rp.mode === 'fixed' ? ' selected' : '') + '>Fixed credit each period</option>' +
+      '<option value="top_to"' + (rp.mode === 'top_to' ? ' selected' : '') + '>Top up to target balance</option></select></div>' +
+      '<div class="field"><label for="ab-rep-interval">Cadence</label><select id="ab-rep-interval">' +
+      '<option value="weekly"' + (rp.interval === 'weekly' ? ' selected' : '') + '>Weekly (7 days)</option>' +
+      '<option value="monthly"' + (rp.interval === 'monthly' ? ' selected' : '') + '>Monthly (30 days)</option>' +
+      '<option value="custom"' + (isCustom ? ' selected' : '') + '>Custom days</option></select></div>' +
+      '<div class="field" id="ab-rep-days-wrap"' + (isCustom ? '' : ' hidden') + '><label for="ab-rep-days">Every N days</label><input id="ab-rep-days" type="number" min="1" max="365" value="' + esc(rp.interval_days) + '"></div>' +
+      '<div class="field"><label for="ab-rep-amount">' + (rp.mode === 'top_to' ? 'Target balance ($)' : 'Credit amount ($)') + '</label><input id="ab-rep-amount" class="price" value="' + esc(dollars(rp.amount_micro)) + '" inputmode="decimal"></div>' +
+      '</div>' +
+      '<label class="ab-toggle"><input type="checkbox" id="ab-rep-pws"' + (rp.pause_when_subscribed !== false ? ' checked' : '') + '> Skip scheduled refill while a vendor Stripe subscription is active</label>' +
+      (rp.enabled && st.next_replenish_at ? '<p class="muted">Next scheduled replenishment: ' + esc(fmtTime(st.next_replenish_at)) + '</p>' : '') +
+      '</div>';
+    out += '<details class="ab-caps"><summary>Safety caps &amp; circuit breaker</summary><div class="inline">' +
+      '<div class="field"><label for="ab-cap-single">Max per charge ($)</label><input id="ab-cap-single" class="price" value="' + esc(dollars(cp.max_single_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-cap-daily">24h spend cap ($)</label><input id="ab-cap-daily" class="price" value="' + esc(dollars(cp.max_daily_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-cap-daily-cnt">24h max charges</label><input id="ab-cap-daily-cnt" type="number" min="1" max="10" value="' + esc(cp.max_daily_count) + '"></div>' +
+      '<div class="field"><label for="ab-cap-monthly">30d spend cap ($)</label><input id="ab-cap-monthly" class="price" value="' + esc(dollars(cp.max_monthly_micro)) + '" inputmode="decimal"></div>' +
+      '<div class="field"><label for="ab-cap-monthly-cnt">30d max charges</label><input id="ab-cap-monthly-cnt" type="number" min="1" max="100" value="' + esc(cp.max_monthly_count) + '"></div>' +
+      '<div class="field"><label for="ab-cap-fails">Pause after failures</label><input id="ab-cap-fails" type="number" min="1" max="10" value="' + esc(cp.max_consecutive_failures) + '"></div>' +
+      '</div></details>';
+    out += '<div class="ab-actions">' +
+      '<button type="button" class="primary" data-save-autobill="1">Save rules</button>' +
+      (st.paused ? '<button type="button" data-resume-autobill="1">Resume</button>' : (anyOn ? '<button type="button" data-pause-autobill="1">Pause</button>' : '')) +
+      (anyOn && linked && !st.paused ? '<button type="button" data-run-autobill="1">Run check now</button>' : '') +
+      '</div>';
+    if (dec && dec.reason) {
+      out += '<p class="muted">Status: ' + esc(dec.reason) + (st.last_outcome ? ' &middot; Last outcome: ' + esc(st.last_outcome) : '') + '</p>';
+    }
+    var hist = Array.isArray(st.history) ? st.history : [];
+    if (hist.length) {
+      out += thead(['Time', 'Rule', { name: 'Amount', num: true }, 'Status', 'Note']);
+      hist.slice(0, 10).forEach(function (h) {
+        out += '<tr>' +
+          cell('Time', fmtTime(h.at)) +
+          cell('Rule', esc(h.kind === 'replenish' ? 'Replenishment' : 'Auto top-up')) +
+          cell('Amount', '$' + esc(dollars(h.amount)), 'num') +
+          cell('Status', esc(h.status)) +
+          cell('Note', esc(h.note || h.charge_id || '')) +
+          '</tr>';
+      });
+      out += '</tbody></table>';
+    }
+    return out + '</div>';
   }
   // +checkoutProgressBox: inline invoice generation timer and ready/error
   // UI rendered directly inside the Account top-up panel so the user
@@ -1289,15 +1414,16 @@
       '<button type="button" data-dismiss-checkout="1">Dismiss</button>' +
       '</div></div>';
   }
-  function myAccount(d, plans, reins, provs, cat) {
+  function myAccount(d, plans, reins, provs, cat, ab) {
     reins = reins || myReins;
     plans = plans || [];
+    ab = ab || myAutoBilling;
     var vendor = (d && d.vendor) || '';
     myVendor = vendor;
     var out = '<h1>Account</h1>';
     if (!vendor) {
       return out + vendorCard(d, vendor) + reinsAccountCard(d, reins, provs, cat) +
-        '<div class="card"><p class="muted">Name a vendor ship above to open an account on it. Talon sets this for you when you add the Armillary provider.</p>' +
+        '<div class="card"><p class="muted">Armillary defaults to <code>' + esc((d && d.default_vendor) || DEFAULT_VENDOR) + '</code> unless overridden. Click "Use default" above or name an alternative provider ship.</p>' +
         '<p class="muted">Running a service of your own instead? Switch on Provider mode in the header.</p></div>';
     }
     myCheckouts = (d && d.checkouts) || {};
@@ -1332,7 +1458,7 @@
       '</div></div>' +
       '<div class="hero-meta-right">' +
       '<span class="vendor-pill">Vendor <code>' + esc(vendor) + '</code></span>' +
-      '<button type="button" data-refresh-view="1">Refresh</button>' +
+      '<button type="button" data-refresh-view="1"' + (manualBalanceRefreshing ? ' disabled' : '') + '>' + (manualBalanceRefreshing ? 'Refreshing…' : 'Refresh') + '</button>' +
       '</div></div>' +
       usageGauge(d) +
       '<p class="muted">' + freshness(d) + '</p>' +
@@ -1360,6 +1486,7 @@
       '</div>' +
       checkoutProgressBox(activeCheckout) +
       '</div></div>';
+    out += autoBillingCard(ab, d);
     out += reinsAccountCard(d, reins, provs, cat);
     out += checkoutRows(d && d.checkouts, true);
     out += usageCard(d);
@@ -1386,8 +1513,8 @@
       '<button data-take-lease="1">Refresh</button> ' +
       '<button class="danger" data-drop-my-lease="1">Drop</button></div>';
   }
-  function myKeys(keys, cfg, minted, acct) {
-    var out = '<h1>Keys</h1><div class="card">';
+  function myKeys(keys, cfg, minted, acct, opts) {
+    var out = ((opts && opts.embedded) ? '' : '<h1>Keys</h1>') + '<div class="card"><h2>API keys</h2>';
     if (minted) {
       out += '<div class="secret"><p>Copy this now. The vendor keeps only a salted hash of it; your ship keeps it for your apps, under Inference config below.</p>' +
         '<code>' + esc(minted.secret) + '</code>' +
@@ -1412,6 +1539,7 @@
     out += myLease(acct);
     out += '<div class="card"><h2>Inference config</h2>';
     if (cfg === 'loading') out += '<p class="muted">Reading inference config...</p>';
+    else if (cfg === 'unavailable') out += '<p class="muted">Could not read inference config right now.</p>';
     else if (!cfg) out += '<p class="muted">No key yet, so there is nothing for a client to run on.</p>';
     else {
       out += '<p class="muted">This is what <code>GET /api/inference</code> answers.</p>' +
@@ -1421,12 +1549,12 @@
     }
     return out + '</div>';
   }
-  function buyCatalog(rows, filter) {
+  function buyCatalog(rows, filter, opts) {
     // a ship that is its own vendor reads its whole catalog here: only
     // the rows switched on are offered
     rows = (rows || []).filter(function (r) { return r.enabled !== false; });
     var kept = rankModels(filter, rows);
-    var out = '<h1>Catalog</h1><div class="card">' +
+    var out = ((opts && opts.embedded) ? '' : '<h1>Catalog</h1>') + '<div class="card">' +
       '<div class="field"><label for="buy-filter">Filter</label>' +
       '<input id="buy-filter" type="search" value="' + esc(filter || '') + '" placeholder="search: opus 5, gpt mini, kimi" autocomplete="off" spellcheck="false"></div>' +
       '<span class="muted"> ' + kept.length + ' of ' + (rows || []).length + ' models</span></div>';
@@ -1448,8 +1576,15 @@
   function route(hash) {
     var h = String(hash || '').replace(/^#/, '') || 'providers';
     // #account is this ship's own account on its vendor; #accounts/~ship
-    // is one of the accounts this ship sells to
+    // is one of the accounts this ship sells to; #advanced holds Data,
+    // Keys, and Catalog for customers
     if (h === 'account') return { name: 'my-account' };
+    if (h === 'advanced') return { name: 'advanced', tab: 'data' };
+    if (h.indexOf('advanced/') === 0) {
+      var sub = h.slice(9).split('/')[0];
+      return { name: 'advanced', tab: (sub === 'keys' || sub === 'catalog') ? sub : 'data' };
+    }
+    if (h === 'keys') return { name: 'advanced', tab: 'keys' };
     if (h.indexOf('accounts/') === 0) return { name: 'account', ship: h.slice(9) };
     return { name: h };
   }
@@ -1477,18 +1612,22 @@
   var myReins = { available: false, note: '', hosts: [], models: [], accounts: [] };
   var myReinsProvs = [];
   var myReinsCat = null;
+  var myAutoBilling = null;
   var watchSaid = { text: '', cls: '' };    // the line the Balance card shows
   var activeCheckout = null;                 // inline checkout timer/result state
+  var manualBalanceRefreshing = false;       // keeps Refresh button busy across redraws
   var render = {
     esc: esc, dollars: dollars, micro: micro, margin: margin,
+    normalizeShipInput: normalizeShipInput, vendorCard: vendorCard, autoBillingCard: autoBillingCard,
     providers: providers, reinsSummary: reinsSummary, reinsBanner: reinsBanner, reinsAccountCard: reinsAccountCard, ownUse: ownUse,
     catalog: catalog, accounts: accounts, account: account,
     payments: payments, planRows: planRows, planButtons: planButtons,
     leaseCard: leaseCard, leaseSetting: leaseSetting, report: report,
     subscriptionLine: subscriptionLine,
     myAccount: myAccount, myKeys: myKeys, myLease: myLease, buyCatalog: buyCatalog,
+    advancedShell: advancedShell, advancedLoading: advancedLoading, advancedError: advancedError,
     usage: usage, usageGaugeData: usageGaugeData, usageGauge: usageGauge, usageCard: usageCard,
-    checkoutRows: checkoutRows, checkoutProgressBox: checkoutProgressBox, freshness: freshness, suggestedCard: suggestedCard, braveCard: braveCard, rankModels: rankModels, catalog: catalog, buyCatalog: buyCatalog, myData: myData, vendorData: vendorData, ledger: ledger, bars: bars, rateOf: rateOf, runway: runway,
+    checkoutRows: checkoutRows, checkoutProgressBox: checkoutProgressBox, freshness: freshness, suggestedCard: suggestedCard, braveCard: braveCard, rankModels: rankModels, myData: myData, vendorData: vendorData, ledger: ledger, bars: bars, rateOf: rateOf, runway: runway,
     route: route, sseEvent: sseEvent, pickModels: pickModels,
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = render; }
@@ -1946,6 +2085,12 @@
   // is dropped.
   var refreshGen = 0;
   var viewAbort = null;
+  var lastViewKey = '';
+  var liveBalancePromise = null;
+  var liveBalanceVendor = '';
+  var manualRefreshSeq = 0;
+  var lastAutoBalanceRefreshAt = 0;
+  var autoRefreshCooldownMs = 30000;
   function drawer(gen) {
     var at = location.hash;
     return function (html) {
@@ -1954,11 +2099,102 @@
       view.innerHTML = html;
     };
   }
+  function setRefreshButtonsBusy(busyNow) {
+    view.querySelectorAll('[data-refresh-view]').forEach(function (el) {
+      el.disabled = !!busyNow;
+      el.textContent = busyNow ? 'Refreshing…' : 'Refresh';
+    });
+  }
+  function refreshBalanceLive(opts) {
+    opts = opts || {};
+    var silent = !!opts.silent;
+    var refreshVendor = myVendor;
+    if (!refreshVendor) {
+      if (!silent) say('Set a vendor ship first', true);
+      return Promise.resolve(null);
+    }
+    if (!silent && manualBalanceRefreshing && liveBalanceVendor === refreshVendor) {
+      return liveBalancePromise || Promise.resolve(null);
+    }
+    var at = location.hash;
+    var stopRead = null;
+    var myManualSeq = 0;
+    if (!silent) {
+      myManualSeq = ++manualRefreshSeq;
+      manualBalanceRefreshing = true;
+      setRefreshButtonsBusy(true);
+      stopRead = busy('Refreshing your live balance from ' + refreshVendor);
+    }
+    var p = (liveBalancePromise && liveBalanceVendor === refreshVendor) ? liveBalancePromise : null;
+    if (!p) {
+      var reqVendor = refreshVendor;
+      liveBalanceVendor = reqVendor;
+      p = Promise.all([
+        api('/account?fresh=1'),
+        api('/plans').catch(function () { return myPlans; }),
+      ]).then(function (xs) {
+        if (liveBalancePromise === p) { liveBalancePromise = null; liveBalanceVendor = ''; }
+        return xs;
+      }, function (e) {
+        if (liveBalancePromise === p) { liveBalancePromise = null; liveBalanceVendor = ''; }
+        throw e;
+      });
+      liveBalancePromise = p;
+    }
+    return p.then(function (xs) {
+      if (stopRead) stopRead();
+      if (!silent && myManualSeq === manualRefreshSeq) {
+        manualBalanceRefreshing = false;
+        setRefreshButtonsBusy(false);
+      }
+      var dd = xs[0];
+      if (dd && dd.balance !== undefined) noteBalance(dd.balance);
+      if (dd && dd.refreshed === false) autoRefreshCooldownMs = 180000;
+      else autoRefreshCooldownMs = 30000;
+      var gotVendor = (dd && dd.vendor) || '';
+      if (gotVendor !== myVendor || gotVendor !== refreshVendor) return dd;
+      myPlans = xs[1] || [];
+      if (location.hash === at && route(location.hash).name === 'my-account' && !typing() && !dirty) {
+        view.innerHTML = myAccount(dd, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling);
+      }
+      if (!silent && myManualSeq === manualRefreshSeq && location.hash === at && route(location.hash).name === 'my-account') {
+        if (dd && dd.refreshed === false) {
+          say('Could not reach ' + refreshVendor + '; showing cached balance', true);
+        } else {
+          say('Balance refreshed from ' + refreshVendor + ' just now');
+        }
+      }
+      return dd;
+    }).catch(function (e) {
+      if (stopRead) stopRead();
+      if (!silent && myManualSeq === manualRefreshSeq) {
+        manualBalanceRefreshing = false;
+        setRefreshButtonsBusy(false);
+      }
+      autoRefreshCooldownMs = 180000;
+      if (!silent && myManualSeq === manualRefreshSeq && location.hash === at && route(location.hash).name === 'my-account' && myVendor === refreshVendor) {
+        say(e.message || 'Could not refresh balance', true);
+      }
+      return null;
+    });
+  }
+  function effectiveRoute(r) {
+    if (r.name === 'advanced') return r;
+    if (!providerMode && (r.name === 'data' || r.name === 'catalog')) {
+      return { name: 'advanced', tab: r.name };
+    }
+    return r;
+  }
   // the nav link of the view showing says so to a screen reader
   function markNav() {
-    var here = (location.hash || '#account').split('/')[0];
+    var eff = effectiveRoute(route(location.hash || '#account'));
+    var inAdv = eff.name === 'advanced';
+    var here = inAdv ? '#advanced' : (location.hash || '#account').split('/')[0];
     document.querySelectorAll('header nav a').forEach(function (a) {
-      if (a.getAttribute('href') === here) a.setAttribute('aria-current', 'page');
+      var href = a.getAttribute('href');
+      var inVendorNav = !!(a.closest && a.closest('#nav-vendor'));
+      var match = inAdv ? (!inVendorNav && href === '#advanced') : (href === here);
+      if (match) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     });
   }
@@ -1971,10 +2207,15 @@
     var sig = ctrl ? { signal: ctrl.signal } : undefined;
     var gen = ++refreshGen;
     var isCurrent = function () { return gen === refreshGen; };
-    var r = route(location.hash);
-    if (r.name !== 'account') minted = null;
-    if (r.name !== 'keys') custMinted = null;
-    if (r.name !== 'payments') planEditing = null;
+    var eff = effectiveRoute(route(location.hash));
+    var viewKey = eff.name === 'advanced'
+      ? ('advanced:' + eff.tab)
+      : (eff.name === 'account' ? ('account:' + eff.ship) : ((providerMode ? 'vendor:' : '') + eff.name));
+    var switched = viewKey !== lastViewKey;
+    lastViewKey = viewKey;
+    if (eff.name !== 'account') minted = null;
+    if (!(eff.name === 'advanced' && eff.tab === 'keys')) custMinted = null;
+    if (eff.name !== 'payments') planEditing = null;
     var p;
     // a read can take thirty seconds when it waits on the vendor, and
     // by then the person may be somewhere else: draw only what the view
@@ -1991,28 +2232,36 @@
         if (prev !== next && !typing() && !dirty) onChange(rn);
       }).catch(function () {});
     }
-    if (r.name === 'my-account') {
+    if (eff.name === 'my-account') {
       p = api('/account', sig).then(function (d) {
         if (!isCurrent()) return;
         if (d && d.balance !== undefined) noteBalance(d.balance);
         var vendor = (d && d.vendor) || '';
         if (vendor !== myVendor) myPlans = [];
-        draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
+        draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling));
         payWatch();   // a checkout opened before a reload is still watched
-        // populate Reins status from local endpoints immediately, never waiting on a remote vendor
-        var prevKey = JSON.stringify([myReins, myReinsProvs, myReinsCat]);
+        if (vendor && !(d && d.free) && !(liveBalancePromise && liveBalanceVendor === vendor) &&
+            (!d.fetched || Number(d.stale || 0) >= 30) &&
+            (Date.now() - lastAutoBalanceRefreshAt) >= autoRefreshCooldownMs) {
+          lastAutoBalanceRefreshAt = Date.now();
+          refreshBalanceLive({ silent: true });
+        }
+        // populate Reins and automated billing status from local endpoints immediately, never waiting on a remote vendor
+        var prevKey = JSON.stringify([myReins, myReinsProvs, myReinsCat, myAutoBilling]);
         Promise.all([
           api('/reins', sig).catch(function () { return myReins; }),
           api('/providers', sig).catch(function () { return myReinsProvs; }),
           api('/catalog?own=1', sig).catch(function () { return myReinsCat; }),
+          api('/auto-billing', sig).catch(function () { return myAutoBilling; }),
         ]).then(function (xs) {
           if (!isCurrent()) return;
           myReins = xs[0] || myReins;
           myReinsProvs = xs[1] || [];
           myReinsCat = xs[2];
-          var nextKey = JSON.stringify([myReins, myReinsProvs, myReinsCat]);
+          myAutoBilling = xs[3] || myAutoBilling;
+          var nextKey = JSON.stringify([myReins, myReinsProvs, myReinsCat, myAutoBilling]);
           if (prevKey !== nextKey && !typing() && !dirty) {
-            draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
+            draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling));
           }
         });
         // fetch vendor plans in the background so an unreachable or slow vendor never blocks Account
@@ -2022,12 +2271,69 @@
             if (!isCurrent()) return;
             myPlans = pl || [];
             if (JSON.stringify(myPlans) !== prevPlans && !typing() && !dirty) {
-              draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
+              draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling));
             }
           }).catch(function () {});
         }
       });
-    } else if (r.name === 'payments') {
+    } else if (eff.name === 'advanced') {
+      // Switching into an Advanced sub-tab immediately replaces the previous
+      // tab's DOM with a loading state so slow or failing requests (such as a
+      // remote /catalog peek) never leave Keys duplicated under Catalog.
+      if (switched) draw(advancedShell(eff.tab, advancedLoading(eff.tab)));
+      if (eff.tab === 'data') {
+        p = api('/account', sig).then(function (d) {
+          if (!isCurrent()) return;
+          var remote = !!(d && d.vendor && d.vendor !== d.self);
+          draw(advancedShell('data', myData(d, remote ? 'loading' : '', { embedded: true })));
+          if (remote) {
+            api('/account?history=1', sig).then(function (full) {
+              if (!isCurrent() || typing() || dirty) return;
+              draw(advancedShell('data', myData(full, full && full.history_ok === false ? 'unreachable' : '', { embedded: true })));
+            }).catch(function () {
+              if (!isCurrent() || typing() || dirty) return;
+              draw(advancedShell('data', myData(d, 'unreachable', { embedded: true })));
+            });
+          }
+        }).catch(function (e) {
+          if (!isCurrent()) return;
+          draw(advancedShell('data', advancedError('data', e && e.message)));
+        });
+      } else if (eff.tab === 'keys') {
+        // draw keys and account locally first; /inference can remote-peek the vendor's catalog
+        p = Promise.all([
+          api('/keys', sig),
+          api('/account', sig).catch(function () { return null; }),
+        ]).then(function (xs) {
+          if (!isCurrent()) return;
+          var keys = xs[0] || [];
+          var acct = xs[1];
+          var wantInf = keys.length > 0 || !!(acct && acct.lease);
+          draw(advancedShell('keys', myKeys(keys, wantInf ? 'loading' : null, custMinted, acct, { embedded: true })));
+          if (!wantInf) return;
+          api('/inference', sig).then(function (cfg) {
+            if (!isCurrent() || typing() || dirty) return;
+            draw(advancedShell('keys', myKeys(keys, cfg, custMinted, acct, { embedded: true })));
+          }).catch(function (e) {
+            if (!isCurrent() || typing() || dirty) return;
+            var state = (e && e.status === 404) ? null : 'unavailable';
+            draw(advancedShell('keys', myKeys(keys, state, custMinted, acct, { embedded: true })));
+          });
+        }).catch(function (e) {
+          if (!isCurrent()) return;
+          draw(advancedShell('keys', advancedError('keys', e && e.message)));
+        });
+      } else {
+        p = api('/catalog', sig).then(function (rows) {
+          if (!isCurrent()) return;
+          buyRows = rows || [];
+          draw(advancedShell('catalog', buyCatalog(buyRows, buyFilter, { embedded: true })));
+        }).catch(function (e) {
+          if (!isCurrent()) return;
+          draw(advancedShell('catalog', advancedError('catalog', e && e.message)));
+        });
+      }
+    } else if (eff.name === 'payments') {
       p = api('/settings', sig).then(function (st) {
         if (!isCurrent()) return;
         st0 = st;
@@ -2051,52 +2357,15 @@
           });
         });
       });
-    } else if (r.name === 'data' && !providerMode) {
-      // draw cached account data first; fetch the vendor's daily history in the background
-      p = api('/account', sig).then(function (d) {
-        if (!isCurrent()) return;
-        var remote = !!(d && d.vendor && d.vendor !== d.self);
-        draw(myData(d, remote ? 'loading' : ''));
-        if (remote) {
-          api('/account?history=1', sig).then(function (full) {
-            if (!isCurrent() || typing() || dirty) return;
-            draw(myData(full, full && full.history_ok === false ? 'unreachable' : ''));
-          }).catch(function () {
-            if (!isCurrent() || typing() || dirty) return;
-            draw(myData(d, 'unreachable'));
-          });
-        }
-      });
-    } else if (r.name === 'data') {
+    } else if (eff.name === 'data') {
       p = api('/data?days=' + encodeURIComponent(dataDays), sig).then(function (d) {
         if (!isCurrent()) return;
         draw(vendorData(d, dataDays));
       });
-    } else if (r.name === 'report') {
+    } else if (eff.name === 'report') {
       p = api('/report?days=' + encodeURIComponent(reportDays), sig)
         .then(function (d) { if (!isCurrent()) return; draw(report(d, reportDays)); });
-    } else if (r.name === 'keys') {
-      // draw keys and account locally first; /inference can remote-peek the vendor's catalog
-      p = Promise.all([
-        api('/keys', sig),
-        api('/account', sig).catch(function () { return null; }),
-      ]).then(function (xs) {
-        if (!isCurrent()) return;
-        var keys = xs[0] || [];
-        var acct = xs[1];
-        draw(myKeys(keys, keys.length ? 'loading' : null, custMinted, acct));
-        api('/inference', sig).catch(function () { return null; }).then(function (cfg) {
-          if (!isCurrent() || typing() || dirty) return;
-          draw(myKeys(keys, cfg, custMinted, acct));
-        });
-      });
-    } else if (r.name === 'catalog' && !providerMode) {
-      p = api('/catalog', sig).then(function (rows) {
-        if (!isCurrent()) return;
-        buyRows = rows || [];
-        draw(buyCatalog(buyRows, buyFilter));
-      });
-    } else if (r.name === 'catalog') {
+    } else if (eff.name === 'catalog') {
       p = api('/catalog?own=1', sig).then(function (rows) {
         if (!isCurrent()) return;
         catRows = rows || [];
@@ -2125,15 +2394,15 @@
           });
         });
       });
-    } else if (r.name === 'accounts') {
+    } else if (eff.name === 'accounts') {
       p = api('/accounts', sig).then(function (rows) {
         if (!isCurrent()) return;
         draw(accounts(rows || [], acctSearch));
       });
-    } else if (r.name === 'account') {
+    } else if (eff.name === 'account') {
       // a ship with no account is a 404, and the view draws anyway
-      p = api('/accounts/' + seg(r.ship), sig).catch(function () { return null; })
-        .then(function (d) { if (!isCurrent()) return; draw(account(r.ship, d, minted)); });
+      p = api('/accounts/' + seg(eff.ship), sig).catch(function () { return null; })
+        .then(function (d) { if (!isCurrent()) return; draw(account(eff.ship, d, minted)); });
     } else {
       p = api('/providers', sig).then(function (rows) {
         if (!isCurrent()) return;
@@ -2216,7 +2485,17 @@
     // the switches and prices typed so far go into catRows before the
     // table is drawn again from it
     if (el.id === 'cat-filter') { readCatalog(); catFilter = el.value; view.innerHTML = catalog(catRows, catFilter, myProvs, myDecProv, myLeaseProv); var f = document.getElementById('cat-filter'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
-    else if (el.id === 'buy-filter') { buyFilter = el.value; view.innerHTML = buyCatalog(buyRows, buyFilter); var bf = document.getElementById('buy-filter'); if (bf) { bf.focus(); bf.setSelectionRange(bf.value.length, bf.value.length); } }
+    else if (el.id === 'buy-filter') {
+      buyFilter = el.value;
+      var advBody = document.getElementById('advanced-body');
+      if (advBody && advBody.dataset.advancedTab === 'catalog') {
+        advBody.innerHTML = buyCatalog(buyRows, buyFilter, { embedded: true });
+      } else {
+        view.innerHTML = advancedShell('catalog', buyCatalog(buyRows, buyFilter, { embedded: true }));
+      }
+      var bf = document.getElementById('buy-filter');
+      if (bf) { bf.focus(); bf.setSelectionRange(bf.value.length, bf.value.length); }
+    }
     else if (el.id === 'acct-search') { acctSearch = el.value; }
     if (el.dataset.tier) sgDraft.tiers[el.dataset.tier] = el.value;
     if (el.dataset.pick) pickList(el);
@@ -2288,6 +2567,12 @@
       }
     } else if (ev.target.id === 'acct-search') {
       refresh();
+    } else if (ev.target.id === 'ab-rep-interval') {
+      var dw = document.getElementById('ab-rep-days-wrap');
+      if (dw) dw.hidden = ev.target.value !== 'custom';
+    } else if (ev.target.id === 'ab-rep-mode') {
+      var lbl = view.querySelector('label[for="ab-rep-amount"]');
+      if (lbl) lbl.textContent = ev.target.value === 'top_to' ? 'Target balance ($)' : 'Credit amount ($)';
     }
   });
 
@@ -2362,11 +2647,110 @@
       if (!confirm('Close ' + c + '? Every key is revoked and the ledger is kept.')) return;
       post('/accounts/' + seg(c) + '/close').then(later).catch(function (e) { say(e.message, true); });
     } else if (d.setVendor) {
-      var v = document.getElementById('v-ship').value.trim();
+      var v = normalizeShipInput(document.getElementById('v-ship').value);
       say('setting the vendor');
       myPlans = [];
-      post('/vendor', { ship: v }, 'PUT').then(function () { boot(); })
+      myAutoBilling = null;
+      liveBalancePromise = null;
+      liveBalanceVendor = '';
+      manualRefreshSeq++;
+      manualBalanceRefreshing = false;
+      lastAutoBalanceRefreshAt = 0;
+      autoRefreshCooldownMs = 30000;
+      post('/vendor', { ship: v }, 'PUT').then(function () { dirty = false; boot(); })
         .catch(function (e) { say(e.message, true); });
+    } else if (d.resetVendor) {
+      say('resetting to default vendor ' + DEFAULT_VENDOR);
+      myPlans = [];
+      myAutoBilling = null;
+      liveBalancePromise = null;
+      liveBalanceVendor = '';
+      manualRefreshSeq++;
+      manualBalanceRefreshing = false;
+      lastAutoBalanceRefreshAt = 0;
+      autoRefreshCooldownMs = 30000;
+      post('/vendor', { reset: true }, 'PUT').then(function () { dirty = false; boot(); })
+        .catch(function (e) { say(e.message, true); });
+    } else if (d.saveAutobill) {
+      var gVal = function (id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+      var gChk = function (id) { var el = document.getElementById(id); return !!(el && el.checked); };
+      var tThr = micro(gVal('ab-topup-threshold'));
+      var tAmt = micro(gVal('ab-topup-amount'));
+      var tCd = Number(gVal('ab-topup-cooldown'));
+      var rInt = gVal('ab-rep-interval') || 'monthly';
+      var rDays = rInt === 'weekly' ? 7 : (rInt === 'monthly' ? 30 : Number(gVal('ab-rep-days')));
+      var rAmt = micro(gVal('ab-rep-amount'));
+      var cSingle = micro(gVal('ab-cap-single'));
+      var cDaily = micro(gVal('ab-cap-daily'));
+      var cDailyCnt = Number(gVal('ab-cap-daily-cnt'));
+      var cMon = micro(gVal('ab-cap-monthly'));
+      var cMonCnt = Number(gVal('ab-cap-monthly-cnt'));
+      var cFails = Number(gVal('ab-cap-fails'));
+      if (tThr === null || tAmt === null || rAmt === null || cSingle === null || cDaily === null || cMon === null) {
+        say('enter valid dollar amounts for automated billing rules and caps', true);
+        return;
+      }
+      var abBody = {
+        auto_topup: {
+          enabled: gChk('ab-topup-on'),
+          threshold_micro: tThr,
+          amount_micro: tAmt,
+          cooldown_minutes: Math.round(tCd),
+        },
+        replenish: {
+          enabled: gChk('ab-rep-on'),
+          mode: gVal('ab-rep-mode') || 'fixed',
+          interval: rInt,
+          interval_days: Math.round(rDays),
+          amount_micro: rAmt,
+          pause_when_subscribed: gChk('ab-rep-pws'),
+        },
+        caps: {
+          max_single_micro: cSingle,
+          max_daily_micro: cDaily,
+          max_daily_count: Math.round(cDailyCnt),
+          max_monthly_micro: cMon,
+          max_monthly_count: Math.round(cMonCnt),
+          max_consecutive_failures: Math.round(cFails),
+        },
+      };
+      say('saving automated billing rules');
+      post('/auto-billing', abBody, 'PUT').then(function (res) {
+        dirty = false;
+        myAutoBilling = Object.assign({}, myAutoBilling || {}, res);
+        say('automated billing rules saved');
+        later();
+      }).catch(function (e) { say(e.message, true); });
+    } else if (d.pauseAutobill) {
+      say('pausing automated billing');
+      post('/auto-billing/pause', { reason: 'paused by owner' }).then(function (res) {
+        dirty = false;
+        if (myAutoBilling && res && res.state) myAutoBilling.state = res.state;
+        say('automated billing paused');
+        later();
+      }).catch(function (e) { say(e.message, true); });
+    } else if (d.resumeAutobill) {
+      say('resuming automated billing');
+      post('/auto-billing/resume', {}).then(function (res) {
+        dirty = false;
+        if (myAutoBilling && res && res.state) myAutoBilling.state = res.state;
+        say('automated billing resumed');
+        later();
+      }).catch(function (e) { say(e.message, true); });
+    } else if (d.runAutobill) {
+      say('checking automated billing rules');
+      post('/auto-billing/run', {}).then(function (res) {
+        dirty = false;
+        if (res && res.state && myAutoBilling) myAutoBilling.state = res.state;
+        if (res && res.ran && res.result && res.result.status === 'paid') {
+          say('Automated charge succeeded ($' + dollars(res.result.credited || 0) + ')');
+        } else if (res && res.error) {
+          say(res.error, true);
+        } else {
+          say((res && res.decision && res.decision.reason) || 'Checked automated billing rules');
+        }
+        later();
+      }).catch(function (e) { say(e.message, true); });
     } else if (d.saveSuggested) {
       var sgTiers = {}, sgFeatures = {};
       view.querySelectorAll('[data-tier]').forEach(function (el) { sgTiers[el.dataset.tier] = el.value.trim(); });
@@ -2417,31 +2801,11 @@
       syncCheckoutBox(false);
     } else if (d.cancelCheckout) {
       cancelCheckout(d.cancelCheckout, b);
+    } else if (d.retryAdvanced) {
+      lastViewKey = '';
+      refresh();
     } else if (d.refreshView) {
-      var refreshVendor = myVendor;
-      var startGen = refreshGen;
-      var at = location.hash;
-      var stopRead = busy('Reading your balance from ' + (refreshVendor || 'the vendor'));
-      Promise.all([
-        api('/account?fresh=1'),
-        api('/plans').catch(function () { return myPlans; }),
-      ]).then(function (xs) {
-        stopRead();
-        var dd = xs[0];
-        if (dd && dd.balance !== undefined) noteBalance(dd.balance);
-        var gotVendor = (dd && dd.vendor) || '';
-        if (gotVendor !== myVendor || gotVendor !== refreshVendor) return;
-        myPlans = xs[1] || [];
-        if (location.hash === at && !typing() && !dirty) {
-          view.innerHTML = myAccount(dd, myPlans, myReins, myReinsProvs, myReinsCat);
-        }
-        if (startGen === refreshGen) {
-          say('Balance read from ' + (myVendor || 'the vendor') + ' just now');
-        }
-      }).catch(function (e) {
-        stopRead();
-        if (startGen === refreshGen) say(e.message, true);
-      });
+      refreshBalanceLive({ silent: false });
     } else if (d.quickTopup) {
       var qamt = Number(d.quickTopup || 0);
       var qRailEl = view.querySelector('input[name="rail"]:checked');
