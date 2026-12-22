@@ -150,7 +150,9 @@ These are what a client on the customer's own ship calls, over the cookie it alr
 | route | answers |
 |---|---|
 | `GET /api/account` | the last view this ship read from its vendor, plus `vendor`, `self`, `stale` (seconds since the read) and `fetch_ms` (how long that read took). `?fresh=1` peeks the vendor first and waits up to thirty seconds |
-| `PUT /api/vendor` | `{"ship"}`: who this ship buys from, and a `hello` to open the account there. `{"ship": ""}` clears it |
+| `PUT /api/vendor` | `{"ship"}`: who this ship buys from (defaults to `~nisfeb` unless overridden; trims whitespace, lowercases, and adds a leading `~` when omitted), and a `hello` to open the account there. `{"ship": ""}` explicitly clears it; `{"reset": true}` restores `~nisfeb` |
+| `GET` and `PUT /api/auto-billing` | automated credit top-up (low-balance threshold + cooldown), scheduled replenishment (`fixed` or `top_to`, weekly/monthly/custom, with `pause_when_subscribed`), and safety caps (per-charge, rolling 24h, rolling 30d, and consecutive-failure circuit breaker) |
+| `POST /api/auto-billing/pause`, `/resume`, `/run` | pause automated billing, resume after verifying a paused/pending charge, or run an immediate rule evaluation (supports `{"dry_run": true}`) |
 | `GET /api/keys` | the inference keys this ship holds, never their secrets |
 | `POST /api/keys` | `{"name"}`: ask the vendor for a key and wait for it. Answers `{"id", "name", "secret"}` once, or 202 `{"pending": true, "nonce"}` after thirty seconds, which is not a failure |
 | `DELETE /api/keys/<id>` | tell the vendor to revoke it and forget it here at once |

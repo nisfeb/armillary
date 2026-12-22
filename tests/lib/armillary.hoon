@@ -2081,4 +2081,274 @@
     (expect-eq !>(5) !>((lent (ga:arm fitted-co 'ledger'))))
     (expect !>(!=('' (gs:arm (gj:arm (gj:arm fitted-co 'checkouts') 'c4') 'url'))))
   ==
+++  test-default-vendor-and-ship-parsing
+  ;:  weld
+    ::  parse-ship handles leading ~, omitted ~, whitespace, uppercase, planets
+    (expect-eq !>(`~nisfeb) !>((parse-ship:arm '~nisfeb')))
+    (expect-eq !>(`~nisfeb) !>((parse-ship:arm 'nisfeb')))
+    (expect-eq !>(`~nisfeb) !>((parse-ship:arm '  ~NisFeb  ')))
+    (expect-eq !>(`~ricsul-bilwyt) !>((parse-ship:arm '  RICSUL-BILWYT ')))
+    (expect-eq !>(`~zod) !>((parse-ship:arm 'zod')))
+    ::  rejects empty, double tilde, embedded whitespace, invalid syllables
+    (expect-eq !>(~) !>((parse-ship:arm '')))
+    (expect-eq !>(~) !>((parse-ship:arm '   ')))
+    (expect-eq !>(~) !>((parse-ship:arm '~~zod')))
+    (expect-eq !>(~) !>((parse-ship:arm '~')))
+    (expect-eq !>(~) !>((parse-ship:arm '~zod ~bus')))
+    (expect-eq !>(~) !>((parse-ship:arm 'not-a-ship')))
+    ::  de-op-vendor accepts alternative providers without ~ and reset flag
+    (expect-eq !>(`(each (unit @p) @t)`[%& `~wex]) !>((de-op-vendor:arm (jo '{"ship":"wex"}'))))
+    (expect-eq !>(`(each (unit @p) @t)`[%& `~ricsul-bilwyt]) !>((de-op-vendor:arm (jo '{"ship":"  RICSUL-BILWYT "}'))))
+    (expect-eq !>(`(each (unit @p) @t)`[%& `~nisfeb]) !>((de-op-vendor:arm (jo '{"reset":true}'))))
+    (expect-eq !>(`(each (unit @p) @t)`[%& ~]) !>((de-op-vendor:arm (jo '{"ship":"   "}'))))
+    (expect !>((refused (de-op-vendor:arm (jo '{"ship":"~~zod"}')))))
+    ::  resolve-vendor defaults to ~nisfeb on fresh installs and preserves legacy {"ship":""}
+    (expect-eq !>(`~nisfeb) !>((resolve-vendor:arm (jo '{}'))))
+    (expect-eq !>(`~nisfeb) !>((resolve-vendor:arm (jo '{"ship":"~nisfeb","overridden":false}'))))
+    (expect-eq !>(`~nisfeb) !>((resolve-vendor:arm (jo '{"ship":"","overridden":false}'))))
+    (expect-eq !>('~nisfeb') !>((resolve-vendor-cord:arm (jo '{}'))))
+    (expect !>((vendor-is-default:arm (jo '{}'))))
+    (expect !>((vendor-is-default:arm (jo '{"ship":"~nisfeb","overridden":false}'))))
+    ::  legacy {"ship":""} without overridden key stays unconfigured on upgrade
+    (expect-eq !>(~) !>((resolve-vendor:arm (jo '{"ship":""}'))))
+    (expect-eq !>('') !>((resolve-vendor-cord:arm (jo '{"ship":""}'))))
+    (expect !>(!(vendor-is-default:arm (jo '{"ship":""}'))))
+    ::  non-object JSON rejected by de-op-vendor
+    (expect !>((refused (de-op-vendor:arm (jo '[]')))))
+    ::  explicit clear and explicit alternative override are preserved
+    (expect-eq !>(~) !>((resolve-vendor:arm (jo '{"ship":"","overridden":true}'))))
+    (expect-eq !>('') !>((resolve-vendor-cord:arm (jo '{"ship":"","overridden":true}'))))
+    (expect !>(!(vendor-is-default:arm (jo '{"ship":"","overridden":true}'))))
+    (expect-eq !>(`~syx) !>((resolve-vendor:arm (jo '{"ship":"syx","overridden":true}'))))
+    (expect-eq !>('~syx') !>((resolve-vendor-cord:arm (jo '{"ship":"syx","overridden":true}'))))
+    (expect !>(!(vendor-is-default:arm (jo '{"ship":"~syx","overridden":true}'))))
+    ::  reins provider host also accepts lenient @p formatting
+    (expect-eq !>('~syx') !>(=/(g (de-provider:arm (jo '{"id":"r1","kind":"reins","host":" SYX "}')) ?:(?=(%& -.g) host.p.g ''))))
+  ==
+++  test-auto-billing-config-validation
+  =/  def=auto-billing-config:arm  default-auto-billing-config:arm
+  =/  ok-full
+    %+  de-auto-billing-config:arm
+      %-  jo
+      '{"auto_topup":{"enabled":true,"threshold_micro":3000000,"amount_micro":15000000,"cooldown_minutes":30},"replenish":{"enabled":true,"mode":"top_to","interval":"weekly","amount_micro":25000000,"pause_when_subscribed":false},"caps":{"max_single_micro":50000000,"max_daily_micro":100000000,"max_daily_count":4,"max_monthly_micro":400000000,"max_monthly_count":15,"max_consecutive_failures":2}}'
+    def
+  =/  ok-custom
+    (de-auto-billing-config:arm (jo '{"replenish":{"enabled":true,"interval":"custom","interval_days":14,"amount_micro":10000000}}') def)
+  =/  bad-frac    (de-auto-billing-config:arm (jo '{"auto_topup":{"amount_micro":10.5}}') def)
+  =/  bad-cents   (de-auto-billing-config:arm (jo '{"auto_topup":{"amount_micro":1005000}}') def)
+  =/  bad-cd      (de-auto-billing-config:arm (jo '{"auto_topup":{"cooldown_minutes":5}}') def)
+  =/  bad-single  (de-auto-billing-config:arm (jo '{"auto_topup":{"enabled":true,"amount_micro":60000000},"caps":{"max_single_micro":50000000}}') def)
+  =/  bad-order   (de-auto-billing-config:arm (jo '{"caps":{"max_single_micro":60000000,"max_daily_micro":50000000}}') def)
+  =/  bad-mon     (de-auto-billing-config:arm (jo '{"caps":{"max_daily_micro":100000000,"max_monthly_micro":50000000}}') def)
+  =/  bad-mcnt    (de-auto-billing-config:arm (jo '{"caps":{"max_daily_count":5,"max_monthly_count":3}}') def)
+  =/  bad-ceil    (de-auto-billing-config:arm (jo '{"caps":{"max_daily_micro":2000000000}}') def)
+  =/  bad-days    (de-auto-billing-config:arm (jo '{"replenish":{"interval":"custom","interval_days":0}}') def)
+  =/  bad-mode    (de-auto-billing-config:arm (jo '{"replenish":{"mode":"bogus"}}') def)
+  ;:  weld
+    (expect !>((taken ok-full)))
+    (expect-eq !>(7) !>(?:(?=(%& -.ok-full) interval-days.replenish.p.ok-full 0)))
+    (expect-eq !>(%top-to) !>(?:(?=(%& -.ok-full) mode.replenish.p.ok-full %fixed)))
+    (expect !>((taken ok-custom)))
+    (expect-eq !>(14) !>(?:(?=(%& -.ok-custom) interval-days.replenish.p.ok-custom 0)))
+    ::  round-trip encode/decode preserves config
+    (expect-eq !>(?:(?=(%& -.ok-full) p.ok-full def)) !>((de-auto-billing-config-stored:arm (en-auto-billing-config:arm ?:(?=(%& -.ok-full) p.ok-full def)))))
+    ::  invalid configs are cleanly refused
+    (expect !>((refused bad-frac)))
+    (expect !>((refused bad-cents)))
+    (expect !>((refused bad-cd)))
+    (expect !>((refused bad-single)))
+    (expect !>((refused bad-order)))
+    (expect !>((refused bad-mon)))
+    (expect !>((refused bad-mcnt)))
+    (expect !>((refused bad-ceil)))
+    (expect !>((refused bad-days)))
+    (expect !>((refused bad-mode)))
+  ==
+++  test-auto-billing-topup
+  =/  t0=@da  ~2026.12.21..12.00.00
+  =/  hb=host-billing:arm  ['infinitum' 'https://billing.infinitum.example/api/topup' 'tok_live_1' 'Infinitum Systems' 'Visa 4242' &]
+  =/  hb-loop=host-billing:arm  ['infinitum' 'http://127.0.0.1:3414/api/topup' 'tok_stub' 'Stub' '' &]
+  =/  fresh-low=json   (jo '{"balance":1500000,"fetched":"2026-12-21T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  fresh-ok=json    (jo '{"balance":5000000,"fetched":"2026-12-21T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  fresh-neg=json   (jo '{"balance":-500000,"fetched":"2026-12-21T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  unfetched=json   (jo '{"balance":0,"vendor":"~nisfeb","closed":false}')
+  =/  stale-vw=json    (jo '{"balance":0,"fetched":"2026-12-21T11:30:00Z","vendor":"~nisfeb","closed":false}')
+  =/  wrong-v=json     (jo '{"balance":0,"fetched":"2026-12-21T12:00:00Z","vendor":"~syx","closed":false}')
+  =/  closed-vw=json   (jo '{"balance":0,"fetched":"2026-12-21T12:00:00Z","vendor":"~nisfeb","closed":true}')
+  =/  fresh-cd=json    (jo '{"balance":1500000,"fetched":"2026-12-21T13:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  fresh-cap=json   (jo '{"balance":1500000,"fetched":"2026-12-21T14:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  def=auto-billing-config:arm  default-auto-billing-config:arm
+  =/  cfg-top=auto-billing-config:arm
+    [[& 2.000.000 10.000.000 60] replenish.def caps.def]
+  =/  st0=auto-billing-state:arm  empty-auto-billing-state:arm
+  =/  d-dis     (eval-auto-billing:arm def st0 '~nisfeb' | fresh-low hb | t0)
+  =/  d-unfet   (eval-auto-billing:arm cfg-top st0 '~nisfeb' | unfetched hb | t0)
+  =/  d-stale   (eval-auto-billing:arm cfg-top st0 '~nisfeb' | stale-vw hb | t0)
+  =/  d-wrongv  (eval-auto-billing:arm cfg-top st0 '~nisfeb' | wrong-v hb | t0)
+  =/  d-closed  (eval-auto-billing:arm cfg-top st0 '~nisfeb' | closed-vw hb | t0)
+  =/  d-free    (eval-auto-billing:arm cfg-top st0 '~nisfeb' & fresh-low hb | t0)
+  =/  d-unlnk   (eval-auto-billing:arm cfg-top st0 '~nisfeb' | fresh-low empty-host-billing:arm | t0)
+  =/  d-loop    (eval-auto-billing:arm cfg-top st0 '~nisfeb' | fresh-low hb-loop | t0)
+  =/  d-loop-ok  (eval-auto-billing:arm cfg-top st0 '~nisfeb' | fresh-low hb-loop & t0)
+  =/  d-above   (eval-auto-billing:arm cfg-top st0 '~nisfeb' | fresh-ok hb | t0)
+  =/  d-fire1   (eval-auto-billing:arm cfg-top st0 '~nisfeb' | fresh-low hb | t0)
+  =/  d-fire2   (eval-auto-billing:arm cfg-top st0 '~nisfeb' | fresh-low hb | (add t0 ~s30))
+  =/  d-neg     (eval-auto-billing:arm cfg-top st0 '~nisfeb' | fresh-neg hb | t0)
+  =/  st-paid=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k1' '~nisfeb' [%paid 'ch_1' 10.000.000] t0)
+  =/  d-cd-hit  (eval-auto-billing:arm cfg-top st-paid '~nisfeb' | fresh-cd hb | (add t0 ~m30))
+  =/  d-cd-ok   (eval-auto-billing:arm cfg-top st-paid '~nisfeb' | fresh-cd hb | (add t0 ~h1))
+  ::  pre-charge view (fetched <= last-topup-at) must NOT double-charge even after 15m cooldown
+  =/  cfg-cd15=auto-billing-config:arm
+    [[& 2.000.000 10.000.000 15] replenish.def caps.def]
+  =/  d-prechg  (eval-auto-billing:arm cfg-cd15 st-paid '~nisfeb' | fresh-low hb | (add t0 ~m16))
+  =/  cfg-tight=auto-billing-config:arm
+    [topup.cfg-top replenish.cfg-top [50.000.000 15.000.000 1 500.000.000 20 3]]
+  =/  d-cap-cnt  (eval-auto-billing:arm cfg-tight st-paid '~nisfeb' | fresh-cap hb | (add t0 ~h2))
+  =/  id1=@t  ?:(?=(%charge -.d-fire1) idem.d-fire1 '')
+  =/  id2=@t  ?:(?=(%charge -.d-fire2) idem.d-fire2 '')
+  ;:  weld
+    (expect !>(?=(%none -.d-dis)))
+    (expect !>(?=(%none -.d-unfet)))
+    (expect !>(?=(%none -.d-stale)))
+    (expect !>(?=(%none -.d-wrongv)))
+    (expect !>(?=(%none -.d-closed)))
+    (expect !>(?=(%none -.d-free)))
+    (expect !>(?=(%none -.d-unlnk)))
+    (expect !>(?=(%none -.d-loop)))
+    (expect !>(?=(%charge -.d-loop-ok)))
+    (expect !>(?=(%none -.d-above)))
+    (expect !>(?=(%charge -.d-fire1)))
+    (expect-eq !>(id1) !>(id2))
+    (expect !>((id-ok:arm id1)))
+    (expect !>(?=(%charge -.d-neg)))
+    (expect !>(?=(%none -.d-cd-hit)))
+    (expect !>(?=(%charge -.d-cd-ok)))
+    (expect !>(?=(%none -.d-prechg)))
+    (expect !>(?=(%none -.d-cap-cnt)))
+  ==
+++  test-auto-billing-replenish
+  =/  t0=@da   ~2026.12.21..12.00.00
+  =/  t10=@da  (add t0 ~d10)
+  =/  t30=@da  (add t0 ~d30)
+  =/  t90=@da  (add t0 ~d90)
+  =/  hb=host-billing:arm  ['infinitum' 'https://billing.infinitum.example/api/topup' 'tok_live_1' 'Infinitum Systems' 'Visa 4242' &]
+  =/  vw-10=json    (jo '{"balance":5000000,"fetched":"2026-12-31T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  vw-30=json    (jo '{"balance":5000000,"fetched":"2027-01-20T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  vw-sub=json   (jo '{"balance":1500000,"fetched":"2027-01-20T12:00:00Z","vendor":"~nisfeb","closed":false,"subscription":{"active":true}}')
+  =/  vw-25=json    (jo '{"balance":25000000,"fetched":"2027-01-20T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  vw-1950=json  (jo '{"balance":19500000,"fetched":"2027-01-20T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  vw-12=json    (jo '{"balance":12000000,"fetched":"2027-01-20T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  vw-neg=json   (jo '{"balance":-5000000,"fetched":"2027-01-20T12:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  def=auto-billing-config:arm  default-auto-billing-config:arm
+  =/  cfg-rep=auto-billing-config:arm
+    [topup.def [& %fixed %monthly 30 20.000.000 &] caps.def]
+  =/  st0=auto-billing-state:arm  empty-auto-billing-state:arm
+  =/  st-sched=auto-billing-state:arm
+    (apply-auto-billing-config:arm def cfg-rep st0 | | t0)
+  =/  d-notdue  (eval-auto-billing:arm cfg-rep st-sched '~nisfeb' | vw-10 hb | t10)
+  =/  d-due     (eval-auto-billing:arm cfg-rep st-sched '~nisfeb' | vw-30 hb | t30)
+  =/  d-subskip  (eval-auto-billing:arm cfg-rep st-sched '~nisfeb' | vw-sub hb | t30)
+  =/  cfg-both=auto-billing-config:arm
+    [[& 2.000.000 10.000.000 60] replenish.cfg-rep caps.def]
+  =/  d-overage  (eval-auto-billing:arm cfg-both st-sched '~nisfeb' | vw-sub hb | t30)
+  =/  cfg-topto=auto-billing-config:arm
+    [topup.def [& %top-to %monthly 30 20.000.000 &] [15.000.000 100.000.000 3 500.000.000 20 3]]
+  =/  d-tt-skip1  (eval-auto-billing:arm cfg-topto st-sched '~nisfeb' | vw-25 hb | t30)
+  =/  d-tt-skip2  (eval-auto-billing:arm cfg-topto st-sched '~nisfeb' | vw-1950 hb | t30)
+  =/  d-tt-8      (eval-auto-billing:arm cfg-topto st-sched '~nisfeb' | vw-12 hb | t30)
+  =/  d-tt-clamp  (eval-auto-billing:arm cfg-topto st-sched '~nisfeb' | vw-neg hb | t30)
+  =/  st-late=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg-rep st-sched %replenish 20.000.000 'rep90' '~nisfeb' [%paid 'ch_90' 20.000.000] t90)
+  ::  after a 402 decline + owner resume, refusal-seq survives resume so retry uses a fresh key
+  =/  st-rep-dec=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg-rep st-sched %replenish 20.000.000 'rep1' '~nisfeb' [%refused 402 'declined' |] t30)
+  =/  st-rep-res=auto-billing-state:arm
+    (apply-auto-billing-resume:arm st-rep-dec)
+  =/  vw-30b=json   (jo '{"balance":5000000,"fetched":"2027-01-20T14:00:00Z","vendor":"~nisfeb","closed":false}')
+  =/  d-rep-ret  (eval-auto-billing:arm cfg-rep st-rep-res '~nisfeb' | vw-30b hb | (add t30 ~h2))
+  =/  k-due=@t    ?:(?=(%charge -.d-due) `@t`kind.d-due '')
+  =/  k-ov=@t     ?:(?=(%charge -.d-overage) `@t`kind.d-overage '')
+  =/  id-rep1=@t  ?:(?=(%charge -.d-due) idem.d-due '')
+  =/  id-rep2=@t  ?:(?=(%charge -.d-rep-ret) idem.d-rep-ret '')
+  =/  a-tt8=@ud   ?:(?=(%charge -.d-tt-8) amount.d-tt-8 0)
+  =/  a-ttc=@ud   ?:(?=(%charge -.d-tt-clamp) amount.d-tt-clamp 0)
+  ;:  weld
+    (expect !>(?=(%none -.d-notdue)))
+    (expect !>(?=(%charge -.d-due)))
+    (expect-eq !>('replenish') !>(k-due))
+    (expect !>(?=(%none -.d-subskip)))
+    (expect !>(?=(%charge -.d-overage)))
+    (expect-eq !>('auto-topup') !>(k-ov))
+    (expect !>(?=(%skip-replenish -.d-tt-skip1)))
+    (expect !>(?=(%skip-replenish -.d-tt-skip2)))
+    (expect-eq !>(8.000.000) !>(a-tt8))
+    (expect-eq !>(15.000.000) !>(a-ttc))
+    (expect-eq !>(`(add t90 ~d30)) !>(next-replenish-at.st-late))
+    (expect !>(?=(%charge -.d-rep-ret)))
+    (expect !>(!=(id-rep1 id-rep2)))
+  ==
+++  test-auto-billing-circuit-breaker
+  =/  t0=@da  ~2026.12.21..12.00.00
+  =/  hb=host-billing:arm  ['infinitum' 'https://billing.infinitum.example/api/topup' 'tok_live_1' 'Infinitum Systems' 'Visa 4242' &]
+  =/  fresh-low=json
+    %-  pairs:enjs:format
+    :~  ['balance' (en-sd:arm --1.500.000)]
+        ['fetched' (en-time:arm (add t0 ~m30))]
+        ['vendor' s+'~nisfeb']
+        ['closed' b+|]
+    ==
+  =/  def=auto-billing-config:arm  default-auto-billing-config:arm
+  =/  cfg-top=auto-billing-config:arm
+    [[& 2.000.000 10.000.000 60] replenish.def caps.def]
+  =/  st0=auto-billing-state:arm  empty-auto-billing-state:arm
+  =/  st-pend  (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'kp' '~nisfeb' [%pending 'processing'] t0)
+  =/  st-amb   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'ka' '~nisfeb' [%refused 502 'timeout' &] t0)
+  =/  st-act   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k3' '~nisfeb' [%action 'https://stripe.com/3ds' '3ds'] t0)
+  =/  st-fb    (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'kf' '~nisfeb' [%fallback 'no card'] t0)
+  =/  st-402a  (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k4a' '~nisfeb' [%refused 402 'declined' |] t0)
+  =/  st-402b  (apply-auto-billing-result:arm cfg-top st-402a %auto-topup 10.000.000 'k4b' '~nisfeb' [%refused 402 'declined' |] (add t0 ~h2))
+  =/  st-402c  (apply-auto-billing-result:arm cfg-top st-402b %auto-topup 10.000.000 'k4c' '~nisfeb' [%refused 402 'declined' |] (add t0 ~h4))
+  =/  st-res   (apply-auto-billing-resume:arm st-amb)
+  =/  d-402bk  (eval-auto-billing:arm cfg-top st-402a '~nisfeb' | fresh-low hb | (add t0 ~m30))
+  ::  post-resume after ambiguous attempt still enforces cooldown and fresh-view gate
+  =/  d-res-cd  (eval-auto-billing:arm cfg-top st-res '~nisfeb' | fresh-low hb | (add t0 ~m30))
+  ::  429 is non-ambiguous transient refusal (does not pause immediately)
+  =/  p-429    (parse-stored-card-resp:arm 429 '{"error":{"message":"slow down"}}' 10.000.000)
+  =/  st-429   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k429' '~nisfeb' p-429 t0)
+  ::  401 permanent refusal pauses immediately
+  =/  st-401   (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'k401' '~nisfeb' [%refused 401 'bad tok' |] t0)
+  ::  crashed in-flight begin (>5m old) triggers %stale-pending and stamps last-topup-at
+  =/  st-beg   (apply-auto-billing-begin:arm st0 %auto-topup 10.000.000 'kbeg' '~nisfeb' t0)
+  =/  st-beg-res  (apply-auto-billing-resume:arm st-beg)
+  =/  d-inflt  (eval-auto-billing:arm cfg-top st-beg '~nisfeb' | fresh-low hb | (add t0 ~m2))
+  =/  d-stlp   (eval-auto-billing:arm cfg-top st-beg '~nisfeb' | fresh-low hb | (add t0 ~m6))
+  =/  d-beg-pre  (eval-auto-billing:arm cfg-top st-beg-res '~nisfeb' | (jo '{"balance":1500000,"fetched":"2026-12-21T12:00:00Z","vendor":"~nisfeb","closed":false}') hb | (add t0 ~m10))
+  %-  zing
+  :~  (expect !>(paused.st-pend))
+      (expect-eq !>('kp') !>(pending-idem.st-pend))
+      (expect-eq !>(`t0) !>(last-topup-at.st-pend))
+      (expect !>(paused.st-amb))
+      (expect-eq !>('ka') !>(pending-idem.st-amb))
+      (expect-eq !>(`t0) !>(last-topup-at.st-amb))
+      (expect !>(paused.st-act))
+      (expect-eq !>('https://stripe.com/3ds') !>(action-url.st-act))
+      (expect !>(paused.st-fb))
+      (expect-eq !>('') !>(pending-idem.st-fb))
+      (expect !>(!paused.st-402a))
+      (expect !>(?=(%none -.d-402bk)))
+      (expect !>(!paused.st-402b))
+      (expect !>(paused.st-402c))
+      (expect !>(!paused.st-429))
+      (expect-eq !>([%refused 429 'slow down' |]) !>(p-429))
+      (expect !>(paused.st-401))
+      (expect !>(!paused.st-res))
+      (expect-eq !>('') !>(pending-idem.st-res))
+      (expect-eq !>(0) !>(consecutive-failures.st-res))
+      (expect !>(?=(%none -.d-res-cd)))
+      (expect !>(?=(%none -.d-inflt)))
+      (expect !>(?=(%stale-pending -.d-stlp)))
+      (expect-eq !>(`t0) !>(last-topup-at.st-beg))
+      (expect !>(?=(%none -.d-beg-pre)))
+  ==
 --
