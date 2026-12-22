@@ -484,7 +484,7 @@
         free: free,
         closed: closed,
         funded: !!(d && d.funded),
-        low_balance: !free && configured && !closed && bal > 0 && bal < 1000000,
+        low_balance: (d && d.status) ? (d.status === 'low') : (!free && configured && !closed && bal > 0 && bal < 1000000),
         balance: bal,
         balance_text: (d && d.balance_text) || formatUsd(bal, free),
         status: (d && d.status) || '',

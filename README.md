@@ -150,7 +150,7 @@ These are what a client on the customer's own ship calls, over the cookie it alr
 | route | answers |
 |---|---|
 | `GET /api/account` | the last view this ship read from its vendor, plus `vendor`, `self`, `stale` (seconds since the read) and `fetch_ms` (how long that read took). `?fresh=1` reconciles any active lease on the vendor, peeks the vendor and returns `refreshed` (`true` or `false`) |
-| `GET /api/balance` | compact balance snapshot (`balance`, `balance_text`, `configured`, `free`, `closed`, `funded`, `low_balance`, `status`, `mode`, public `lease`, `stale`, `fetched`, `fetch_ms`, `rev`, `refreshed`) for Armillary UI and Grubbery's AI conversation interface. `?fresh=1` refreshes live |
+| `GET /api/balance` | compact balance snapshot (`balance`, `balance_text`, `configured`, `free`, `closed`, `funded`, `low_balance`, `status`, `mode`, public `lease`, `stale`, `fetched`, `fetch_ms`, `rev`, `refreshed`) for Armillary UI and Grubbery's AI conversation interface. `?fresh=1` refreshes live; `refreshed` is true when a newer view was re-read from the vendor |
 | `POST /api/balance/refresh` | refreshes the live balance from the vendor (reconciling an active lease on the vendor first) and returns the same snapshot as `GET /api/balance` with `refreshed` |
 | `GET /api/usage` | lightweight balance, 30-day usage gauge, recent history and top-up capabilities for Grubbery's AI conversation interface and `widget.js`. `?fresh=1` refreshes live and returns `refreshed` |
 | `PUT /api/vendor` | `{"ship"}`: who this ship buys from, and a `hello` to open the account there. `{"ship": ""}` clears it |
