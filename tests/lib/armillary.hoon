@@ -1805,6 +1805,48 @@
     (expect-eq !>(100) !>((gn:arm (gj:arm free-sum 'gauge') 'percent')))
     (expect-eq !>(%.n) !>((gb:arm (gj:arm free-sum 'topup') 'available')))
   ==
+++  test-balance-summary
+  =/  vw=json
+    %-  jo
+    '{"balance":3500000,"fetched":"2026-09-19T22:00:00Z","fetch_ms":420,"rev":12,"lease":{"usage":500000,"limit":3500000,"disabled":false,"key":"sk-secret-must-not-leak","hash":"h1"}}'
+  =/  ok-b=json    (balance-summary:arm ~zod '~nisfeb' | vw 'lease' t0 &)
+  =/  ok-ls=json   (gj:arm ok-b 'lease')
+  =/  low-b=json   (balance-summary:arm ~zod '~nisfeb' | (jo '{"balance":500000}') 'proxy' t0 |)
+  =/  emp-b=json   (balance-summary:arm ~zod '~nisfeb' | (jo '{"balance":0}') 'proxy' t0 &)
+  =/  cls-b=json   (balance-summary:arm ~zod '~nisfeb' | (jo '{"balance":5000000,"closed":true}') 'proxy' t0 |)
+  =/  free-b=json  (balance-summary:arm ~zod '~zod' & (jo '{"balance":0}') 'proxy' t0 |)
+  =/  unc-b=json   (balance-summary:arm ~zod '' | (jo '{}') 'none' t0 |)
+  ;:  weld
+    (expect-eq !>('$3.50') !>((gs:arm ok-b 'balance_text')))
+    (expect-eq !>(--3.500.000) !>((gsd:arm ok-b 'balance')))
+    (expect-eq !>('ok') !>((gs:arm ok-b 'status')))
+    (expect-eq !>('lease') !>((gs:arm ok-b 'mode')))
+    (expect-eq !>(%.y) !>((gb:arm ok-b 'configured')))
+    (expect-eq !>(%.y) !>((gb:arm ok-b 'funded')))
+    (expect-eq !>(%.n) !>((gb:arm ok-b 'low_balance')))
+    (expect-eq !>(%.y) !>((gb:arm ok-b 'refreshed')))
+    (expect-eq !>(420) !>((gn:arm ok-b 'fetch_ms')))
+    (expect-eq !>(12) !>((gn:arm ok-b 'rev')))
+    ::  lease whitelists usage/limit/disabled and strips key/hash
+    (expect-eq !>(500.000) !>((gn:arm ok-ls 'usage')))
+    (expect-eq !>(3.500.000) !>((gn:arm ok-ls 'limit')))
+    (expect-eq !>('') !>((gs:arm ok-ls 'key')))
+    (expect-eq !>('') !>((gs:arm ok-ls 'hash')))
+    ::  low, empty, closed, free, unconfigured states
+    (expect-eq !>('low') !>((gs:arm low-b 'status')))
+    (expect-eq !>(%.y) !>((gb:arm low-b 'low_balance')))
+    (expect-eq !>(%.y) !>((gb:arm low-b 'funded')))
+    (expect-eq !>(%.n) !>((gb:arm low-b 'refreshed')))
+    (expect-eq !>('empty') !>((gs:arm emp-b 'status')))
+    (expect-eq !>(%.n) !>((gb:arm emp-b 'funded')))
+    (expect-eq !>(%.n) !>((gb:arm emp-b 'low_balance')))
+    (expect-eq !>('closed') !>((gs:arm cls-b 'status')))
+    (expect-eq !>(%.n) !>((gb:arm cls-b 'funded')))
+    (expect-eq !>('free') !>((gs:arm free-b 'status')))
+    (expect-eq !>(%.y) !>((gb:arm free-b 'funded')))
+    (expect-eq !>('unconfigured') !>((gs:arm unc-b 'status')))
+    (expect-eq !>(%.n) !>((gb:arm unc-b 'configured')))
+  ==
 ++  test-topup-req-and-stored-card-resp
   =/  r1  (de-topup-req:arm (jo '{"amount":5000000}'))
   =/  r2  (de-topup-req:arm (jo '{"rail":"stored-card","amount":10000000,"idempotency_key":"req_abc-1","wait":false}'))

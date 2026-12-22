@@ -3709,6 +3709,66 @@
       ['recent' a+(scag 10 ledger)]
       ['app_url' s+'/apps/armillary']
   ==
+::  +balance-summary: compact live balance snapshot for GET /api/balance,
+::  POST /api/balance/refresh, and Grubbery's AI conversation interface.
+::
+++  balance-summary
+  |=  $:  self=@p
+          vendor=@t
+          free=?
+          view=json
+          mode=@t
+          now=@da
+          refreshed=?
+      ==
+  ^-  json
+  =/  bal=@sd  (gsd view 'balance')
+  =/  closed=?  (gb view 'closed')
+  =/  configured=?  !=('' vendor)
+  =/  funded=?  &(!closed |(free &((syn:si bal) !=(--0 bal))))
+  =/  remaining=@ud  ?:((syn:si bal) (abs:si bal) 0)
+  =/  low=?  &(!free configured !closed (gth remaining 0) (lth remaining 1.000.000))
+  =/  status=@t
+    ?:  free  'free'
+    ?.  configured  'unconfigured'
+    ?:  closed  'closed'
+    ?:  =(0 remaining)  'empty'
+    ?:  low  'low'
+    'ok'
+  =/  fetched=@t  (gs view 'fetched')
+  =/  seen=(unit @da)  (gt view 'fetched')
+  =/  stale=@ud
+    ?~  seen  0
+    ?:  (lth now u.seen)  0
+    (div (sub now u.seen) ~s1)
+  ::  whitelist only public lease fields (never expose key/secret/hash)
+  =/  lease=json
+    =/  lj=json  (gj view 'lease')
+    ?.  &(?=([%o *] lj) !=(~ p.lj))  ~
+    %-  pairs:enjs:format
+    :~  ['usage' (en-num (gn lj 'usage'))]
+        ['limit' (en-num (gn lj 'limit'))]
+        ['disabled' b+(gb lj 'disabled')]
+    ==
+  %-  pairs:enjs:format
+  :~  ['self' s+(scot %p self)]
+      ['vendor' s+vendor]
+      ['configured' b+configured]
+      ['free' b+free]
+      ['closed' b+closed]
+      ['funded' b+funded]
+      ['low_balance' b+low]
+      ['balance' (en-sd bal)]
+      ['balance_text' s+(format-usd bal free)]
+      ['status' s+status]
+      ['mode' s+mode]
+      ['lease' lease]
+      ['stale' (en-num stale)]
+      ['fetched' s+fetched]
+      ['fetch_ms' (en-num (gn view 'fetch_ms'))]
+      ['rev' (en-num (gn view 'rev'))]
+      ['refreshed' b+refreshed]
+  ==
 ::  ==  in-situ top-up request and stored-card response codec
 ::
 +$  topup-req
