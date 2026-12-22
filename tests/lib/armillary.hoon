@@ -2393,4 +2393,53 @@
       (expect-eq !>(`t0) !>(last-topup-at.st-beg))
       (expect !>(?=(%none -.d-beg-pre)))
   ==
+++  test-auto-billing-ambiguous-retry-and-fallthrough
+  =/  t0=@da  ~2026.12.21..12.00.00
+  =/  t2=@da  (add t0 ~h2)
+  =/  hb=host-billing:arm  ['infinitum' 'https://billing.infinitum.example/api/topup' 'tok_live_1' 'Infinitum Systems' 'Visa 4242' &]
+  =/  def=auto-billing-config:arm  default-auto-billing-config:arm
+  ::  1. Ambiguous top-up -> Resume preserves retry-idem & retry-amount across fresh view -> Paid clears retry-*
+  =/  cfg-top=auto-billing-config:arm
+    [[& 2.000.000 10.000.000 60] replenish.def caps.def]
+  =/  st0=auto-billing-state:arm  empty-auto-billing-state:arm
+  =/  st-amb=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg-top st0 %auto-topup 10.000.000 'autotop_orig_key_1000' '~nisfeb' [%refused 502 'timeout' &] t0)
+  =/  st-res=auto-billing-state:arm  (apply-auto-billing-resume:arm st-amb)
+  =/  st-rt=auto-billing-state:arm   (de-auto-billing-state:arm (en-auto-billing-state:arm st-res))
+  =/  vw-t2=json
+    %-  pairs:enjs:format
+    :~  ['balance' (en-sd:arm --1.000.000)]
+        ['fetched' (en-time:arm t2)]
+        ['vendor' s+'~nisfeb']
+        ['closed' b+|]
+    ==
+  =/  d-retry  (eval-auto-billing:arm cfg-top st-rt '~nisfeb' | vw-t2 hb | t2)
+  =/  rid=@t   ?:(?=(%charge -.d-retry) idem.d-retry '')
+  =/  ramt=@ud  ?:(?=(%charge -.d-retry) amount.d-retry 0)
+  =/  st-paid=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg-top st-rt %auto-topup 10.000.000 rid '~nisfeb' [%paid 'ch_dedup' 10.000.000] t2)
+  ::  2. Blocked replenishment (exceeds remaining daily spend cap) falls through to smaller threshold top-up
+  =/  cfg-both=auto-billing-config:arm
+    [[& 5.000.000 10.000.000 60] [& %fixed %monthly 30 25.000.000 |] [25.000.000 30.000.000 3 500.000.000 20 3]]
+  ::  prior $15 paid 2h ago leaves $15 daily cap: $25 replenish is blocked, $10 auto-topup fits
+  =/  st-prior=auto-billing-state:arm
+    (apply-auto-billing-result:arm cfg-both st0 %auto-topup 15.000.000 'prior15' '~nisfeb' [%paid 'ch_15' 15.000.000] t0)
+  =/  st-due=auto-billing-state:arm  st-prior(next-replenish-at `t2)
+  =/  d-fall  (eval-auto-billing:arm cfg-both st-due '~nisfeb' | vw-t2 hb | t2)
+  =/  fk=@t   ?:(?=(%charge -.d-fall) `@t`kind.d-fall '')
+  =/  fa=@ud  ?:(?=(%charge -.d-fall) amount.d-fall 0)
+  ::  3. Corrupt non-object state JSON pauses safely instead of wiping caps
+  =/  st-bad=auto-billing-state:arm  (de-auto-billing-state:arm [%a ~[s+'corrupt']])
+  ;:  weld
+    (expect-eq !>('autotop_orig_key_1000') !>(retry-idem.st-res))
+    (expect-eq !>('autotop_orig_key_1000') !>(retry-idem.st-rt))
+    (expect !>(?=(%charge -.d-retry)))
+    (expect-eq !>('autotop_orig_key_1000') !>(rid))
+    (expect-eq !>(10.000.000) !>(ramt))
+    (expect-eq !>('') !>(retry-idem.st-paid))
+    (expect !>(?=(%charge -.d-fall)))
+    (expect-eq !>('auto-topup') !>(fk))
+    (expect-eq !>(10.000.000) !>(fa))
+    (expect !>(paused.st-bad))
+  ==
 --

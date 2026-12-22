@@ -4295,6 +4295,10 @@
       pending-amount=@ud
       pending-at=(unit @da)
       pending-vendor=@t
+      retry-idem=@t
+      retry-kind=?(%none %auto-topup %replenish)
+      retry-amount=@ud
+      retry-vendor=@t
       action-url=@t
       last-checked-at=(unit @da)
       last-outcome=@t
@@ -4302,7 +4306,7 @@
   ==
 ++  empty-auto-billing-state
   ^-  auto-billing-state
-  [| '' 0 0 ~ ~ ~ '' %none 0 ~ '' '' ~ '' ~]
+  [| '' 0 0 ~ ~ ~ '' %none 0 ~ '' '' %none 0 '' '' ~ '' ~]
 +$  auto-decision
   $%  [%none reason=@t]
       [%stale-pending reason=@t]
@@ -4505,11 +4509,19 @@
 ++  de-auto-billing-state
   |=  jon=json
   ^-  auto-billing-state
-  ?.  ?=([%o *] jon)  empty-auto-billing-state
+  ?~  jon  empty-auto-billing-state
+  ?.  ?=([%o *] jon)
+    =/  e=auto-billing-state  empty-auto-billing-state
+    e(paused &, pause-reason 'automated billing state unreadable; verify and resume')
   =/  pkr=@t  (gs jon 'pending_kind')
   =/  pk=?(%none %auto-topup %replenish)
     ?:  =('auto-topup' pkr)  %auto-topup
     ?:  =('replenish' pkr)   %replenish
+    %none
+  =/  rkr=@t  (gs jon 'retry_kind')
+  =/  rk=?(%none %auto-topup %replenish)
+    ?:  =('auto-topup' rkr)  %auto-topup
+    ?:  =('replenish' rkr)   %replenish
     %none
   =/  hist=(list auto-charge-entry)
     (murn (ga jon 'history') de-auto-charge-entry)
@@ -4525,6 +4537,10 @@
       (gn jon 'pending_amount')
       (gt jon 'pending_at')
       (clip-cord (gs jon 'pending_vendor') max-id)
+      (clip-cord (gs jon 'retry_idem') max-id)
+      rk
+      (gn jon 'retry_amount')
+      (clip-cord (gs jon 'retry_vendor') max-id)
       =/(au=@t (gs jon 'action_url') ?:((safe-https-url au max-pay-url) au ''))
       (gt jon 'last_checked_at')
       (clip-cord (gs jon 'last_outcome') max-url)
@@ -4546,6 +4562,10 @@
       ['pending_amount' (en-num pending-amount.s)]
       ['pending_at' (en-maybe-time pending-at.s)]
       ['pending_vendor' s+pending-vendor.s]
+      ['retry_idem' s+retry-idem.s]
+      ['retry_kind' s+`@t`retry-kind.s]
+      ['retry_amount' (en-num retry-amount.s)]
+      ['retry_vendor' s+retry-vendor.s]
       ['action_url' s+action-url.s]
       ['last_checked_at' (en-maybe-time last-checked-at.s)]
       ['last_outcome' s+last-outcome.s]
@@ -4756,18 +4776,20 @@
   ?:  &(?=(^ last-refused.tot) (lth now (add u.last-refused.tot backoff)))
     [%none 'waiting for failure retry backoff']
   =/  bal=@sd  (gsd view 'balance')
-  ::  1. Evaluate scheduled replenishment rule first
-  =/  rep-out=(unit auto-decision)
-    ?.  enabled.replenish.cfg  ~
+  ::  1. Evaluate scheduled replenishment rule first. If replenishment is
+  ::  blocked by caps, record the reason and fall through so a smaller
+  ::  threshold top-up is not starved.
+  =/  rep-res=[dec=(unit auto-decision) blocked=(unit @t)]
+    ?.  enabled.replenish.cfg  [~ ~]
     =/  sub-active=?  (gb (gj view 'subscription') 'active')
-    ?:  &(pause-when-subscribed.replenish.cfg sub-active)  ~
+    ?:  &(pause-when-subscribed.replenish.cfg sub-active)  [~ ~]
     =/  span=@dr  (mul ~d1 interval-days.replenish.cfg)
     =/  due=(unit @da)
       ?^  next-replenish-at.st  next-replenish-at.st
       ?^  last-replenish-at.st  `(add u.last-replenish-at.st span)
       `now
-    ?~  due  ~
-    ?:  (lth now u.due)  ~
+    ?~  due  [~ ~]
+    ?:  (lth now u.due)  [~ ~]
     ::  compute candidate amount for %fixed vs %top-to
     =/  cand=(each @ud @t)
       ?:  ?=(%fixed mode.replenish.cfg)
@@ -4785,16 +4807,26 @@
       =/  sing-cap=@ud  (min max-single-micro.caps.cfg max-topup-micro)
       [%& (min rounded sing-cap)]
     ?:  ?=(%| -.cand)
-      `[%skip-replenish p.cand (add now span)]
-    =/  cap  (check-auto-caps caps.cfg p.cand day-cnt.tot day-spent.tot mon-cnt.tot mon-spent.tot)
+      [`[%skip-replenish p.cand (add now span)] ~]
+    =/  reuse=?
+      ?&  !=('' retry-idem.st)
+          ?=(%replenish retry-kind.st)
+          =(vendor retry-vendor.st)
+          (gth retry-amount.st 0)
+      ==
+    =/  use-amt=@ud  ?:(reuse retry-amount.st p.cand)
+    =/  cap  (check-auto-caps caps.cfg use-amt day-cnt.tot day-spent.tot mon-cnt.tot mon-spent.tot)
     ?:  ?=(%| -.cap)
-      `[%none p.cap]
+      [~ `p.cap]
     =/  slot=@ud  (unix-secs u.due)
-    =/  idem=@t   (auto-idem-key %replenish slot refusal-seq.st vendor p.cand)
-    `[%charge %replenish p.cand idem 'scheduled replenishment due']
-  ?^  rep-out  u.rep-out
+    =/  idem=@t
+      ?:  reuse  retry-idem.st
+      (auto-idem-key %replenish slot refusal-seq.st vendor use-amt)
+    [`[%charge %replenish use-amt idem 'scheduled replenishment due'] ~]
+  ?^  dec.rep-res  u.dec.rep-res
   ::  2. Evaluate threshold-based automatic credit top-up
   ?.  enabled.topup.cfg
+    ?^  blocked.rep-res  [%none u.blocked.rep-res]
     =/  sub-active=?  (gb (gj view 'subscription') 'active')
     ?:  &(enabled.replenish.cfg pause-when-subscribed.replenish.cfg sub-active)
       [%none 'replenishment paused while vendor subscription is active']
@@ -4804,16 +4836,26 @@
     ?:  (gth thr 0)  |(!(syn:si bal) (lth (abs:si bal) thr))
     |(!(syn:si bal) =(--0 bal))
   ?.  below
+    ?^  blocked.rep-res  [%none u.blocked.rep-res]
     [%none 'balance above auto top-up threshold']
   =/  cd=@dr  (mul ~m1 cooldown-minutes.topup.cfg)
   ?:  &(?=(^ last-topup-at.st) (lth now (add u.last-topup-at.st cd)))
+    ?^  blocked.rep-res  [%none u.blocked.rep-res]
     [%none 'auto top-up cooldown active']
-  =/  amt=@ud  amount-micro.topup.cfg
+  =/  reuse=?
+    ?&  !=('' retry-idem.st)
+        ?=(%auto-topup retry-kind.st)
+        =(vendor retry-vendor.st)
+        (gth retry-amount.st 0)
+    ==
+  =/  amt=@ud  ?:(reuse retry-amount.st amount-micro.topup.cfg)
   =/  cap  (check-auto-caps caps.cfg amt day-cnt.tot day-spent.tot mon-cnt.tot mon-spent.tot)
   ?:  ?=(%| -.cap)
     [%none p.cap]
   =/  bucket=@ud  (div (unix-secs now) (mul 60 cooldown-minutes.topup.cfg))
-  =/  idem=@t     (auto-idem-key %auto-topup bucket refusal-seq.st vendor amt)
+  =/  idem=@t
+    ?:  reuse  retry-idem.st
+    (auto-idem-key %auto-topup bucket refusal-seq.st vendor amt)
   [%charge %auto-topup amt idem 'balance below auto top-up threshold']
 ::  +apply-auto-billing-config: update schedule state when config is
 ::  saved. Initializes next-replenish-at when replenishment turns on
@@ -4857,6 +4899,10 @@
       amount
       `now
       vendor
+      retry-idem.st
+      retry-kind.st
+      retry-amount.st
+      retry-vendor.st
       action-url.st
       `now
       'charging'
@@ -4877,6 +4923,10 @@
       pending-amount.st
       pending-at.st
       pending-vendor.st
+      retry-idem.st
+      retry-kind.st
+      retry-amount.st
+      retry-vendor.st
       action-url.st
       `now
       (clip-cord reason max-url)
@@ -4897,6 +4947,10 @@
       pending-amount.st
       pending-at.st
       pending-vendor.st
+      retry-idem.st
+      retry-kind.st
+      retry-amount.st
+      retry-vendor.st
       action-url.st
       last-checked-at.st
       last-outcome.st
@@ -4905,6 +4959,7 @@
 ++  apply-auto-billing-resume
   |=  st=auto-billing-state
   ^-  auto-billing-state
+  =/  keep-retry=?  !=('' pending-idem.st)
   :*  |
       ''
       0
@@ -4917,6 +4972,10 @@
       0
       ~
       ''
+      ?:(keep-retry pending-idem.st retry-idem.st)
+      ?:(keep-retry pending-kind.st retry-kind.st)
+      ?:(keep-retry pending-amount.st retry-amount.st)
+      ?:(keep-retry pending-vendor.st retry-vendor.st)
       ''
       last-checked-at.st
       last-outcome.st
@@ -4957,6 +5016,10 @@
         ~
         ''
         ''
+        %none
+        0
+        ''
+        ''
         `now
         (clip-cord (rap 3 'paid ' (format-usd (sun:si credited.out) |) ~) max-url)
         hist
@@ -4977,6 +5040,10 @@
         amount
         `now
         vendor
+        ''
+        %none
+        0
+        ''
         action-url.st
         `now
         'pending'
@@ -4998,6 +5065,10 @@
         amount
         `now
         vendor
+        ''
+        %none
+        0
+        ''
         ?:((safe-https-url url.out max-pay-url) url.out '')
         `now
         'requires_action'
@@ -5018,6 +5089,10 @@
         %none
         0
         ~
+        ''
+        ''
+        %none
+        0
         ''
         action-url.st
         `now
@@ -5041,6 +5116,10 @@
           amount
           `now
           vendor
+          ''
+          %none
+          0
+          ''
           action-url.st
           `now
           (clip-cord msg.out max-url)
@@ -5069,6 +5148,10 @@
         %none
         0
         ~
+        ''
+        ''
+        %none
+        0
         ''
         action-url.st
         `now

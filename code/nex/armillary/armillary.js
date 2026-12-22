@@ -2088,6 +2088,7 @@
   var lastViewKey = '';
   var liveBalancePromise = null;
   var liveBalanceVendor = '';
+  var manualRefreshSeq = 0;
   var lastAutoBalanceRefreshAt = 0;
   var autoRefreshCooldownMs = 30000;
   function drawer(gen) {
@@ -2117,7 +2118,9 @@
     }
     var at = location.hash;
     var stopRead = null;
+    var myManualSeq = 0;
     if (!silent) {
+      myManualSeq = ++manualRefreshSeq;
       manualBalanceRefreshing = true;
       setRefreshButtonsBusy(true);
       stopRead = busy('Refreshing your live balance from ' + refreshVendor);
@@ -2140,7 +2143,7 @@
     }
     return p.then(function (xs) {
       if (stopRead) stopRead();
-      if (!silent) {
+      if (!silent && myManualSeq === manualRefreshSeq) {
         manualBalanceRefreshing = false;
         setRefreshButtonsBusy(false);
       }
@@ -2154,7 +2157,7 @@
       if (location.hash === at && route(location.hash).name === 'my-account' && !typing() && !dirty) {
         view.innerHTML = myAccount(dd, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling);
       }
-      if (!silent && location.hash === at && route(location.hash).name === 'my-account') {
+      if (!silent && myManualSeq === manualRefreshSeq && location.hash === at && route(location.hash).name === 'my-account') {
         if (dd && dd.refreshed === false) {
           say('Could not reach ' + refreshVendor + '; showing cached balance', true);
         } else {
@@ -2164,12 +2167,12 @@
       return dd;
     }).catch(function (e) {
       if (stopRead) stopRead();
-      if (!silent) {
+      if (!silent && myManualSeq === manualRefreshSeq) {
         manualBalanceRefreshing = false;
         setRefreshButtonsBusy(false);
       }
       autoRefreshCooldownMs = 180000;
-      if (!silent && location.hash === at && route(location.hash).name === 'my-account' && myVendor === refreshVendor) {
+      if (!silent && myManualSeq === manualRefreshSeq && location.hash === at && route(location.hash).name === 'my-account' && myVendor === refreshVendor) {
         say(e.message || 'Could not refresh balance', true);
       }
       return null;
@@ -2647,8 +2650,10 @@
       var v = normalizeShipInput(document.getElementById('v-ship').value);
       say('setting the vendor');
       myPlans = [];
+      myAutoBilling = null;
       liveBalancePromise = null;
       liveBalanceVendor = '';
+      manualRefreshSeq++;
       manualBalanceRefreshing = false;
       lastAutoBalanceRefreshAt = 0;
       autoRefreshCooldownMs = 30000;
@@ -2657,8 +2662,10 @@
     } else if (d.resetVendor) {
       say('resetting to default vendor ' + DEFAULT_VENDOR);
       myPlans = [];
+      myAutoBilling = null;
       liveBalancePromise = null;
       liveBalanceVendor = '';
+      manualRefreshSeq++;
       manualBalanceRefreshing = false;
       lastAutoBalanceRefreshAt = 0;
       autoRefreshCooldownMs = 30000;

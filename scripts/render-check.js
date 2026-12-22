@@ -395,8 +395,8 @@ is(jsSrc.indexOf("advBody && advBody.dataset.advancedTab === 'catalog'") > 0,
 // live balance refresh in Armillary UI and embeddable Grubbery widget
 is(r.freshness({ stale: 0, fetched: 'x', fetch_ms: 400 }).indexOf('Just now, in 0.4 s') === 0,
   'freshness shows Just now immediately after a live refresh');
-is(jsSrc.indexOf('function refreshBalanceLive') > 0 && jsSrc.indexOf('dd && dd.refreshed === false') > 0 && jsSrc.indexOf('lastAutoBalanceRefreshAt') > 0 && jsSrc.indexOf('liveBalanceVendor') > 0 && jsSrc.indexOf('autoRefreshCooldownMs') > 0 && jsSrc.indexOf('manualBalanceRefreshing') > 0,
-  'armillary.js deduplicates live balance refresh per vendor, backs off on failures, persists busy button across redraws, and reports unreachable vendor honestly');
+is(jsSrc.indexOf('function refreshBalanceLive') > 0 && jsSrc.indexOf('dd && dd.refreshed === false') > 0 && jsSrc.indexOf('lastAutoBalanceRefreshAt') > 0 && jsSrc.indexOf('liveBalanceVendor') > 0 && jsSrc.indexOf('autoRefreshCooldownMs') > 0 && jsSrc.indexOf('manualBalanceRefreshing') > 0 && jsSrc.indexOf('manualRefreshSeq') > 0 && jsSrc.indexOf('myAutoBilling = null;') > 0,
+  'armillary.js deduplicates live balance refresh per vendor, backs off on failures, persists busy button across redraws, guards stale refresh sequence, clears myAutoBilling on vendor switch, and reports unreachable vendor honestly');
 is(typeof w.getBalance === 'function' && typeof w.refreshBalance === 'function',
   'ArmillaryWidget exposes getBalance and refreshBalance for Grubbery AI interface');
 is(popLinked.indexOf('data-armw-refresh="1"') > 0 && popLinked.indexOf('Refresh') > 0,
