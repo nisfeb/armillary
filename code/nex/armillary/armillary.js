@@ -2115,7 +2115,6 @@
     if (!silent && manualBalanceRefreshing && liveBalanceVendor === refreshVendor) {
       return liveBalancePromise || Promise.resolve(null);
     }
-    var startGen = refreshGen;
     var at = location.hash;
     var stopRead = null;
     if (!silent) {
@@ -2155,7 +2154,7 @@
       if (location.hash === at && route(location.hash).name === 'my-account' && !typing() && !dirty) {
         view.innerHTML = myAccount(dd, myPlans, myReins, myReinsProvs, myReinsCat, myAutoBilling);
       }
-      if (!silent && startGen === refreshGen) {
+      if (!silent && location.hash === at && route(location.hash).name === 'my-account') {
         if (dd && dd.refreshed === false) {
           say('Could not reach ' + refreshVendor + '; showing cached balance', true);
         } else {
@@ -2170,7 +2169,9 @@
         setRefreshButtonsBusy(false);
       }
       autoRefreshCooldownMs = 180000;
-      if (!silent && startGen === refreshGen) say(e.message || 'Could not refresh balance', true);
+      if (!silent && location.hash === at && route(location.hash).name === 'my-account' && myVendor === refreshVendor) {
+        say(e.message || 'Could not refresh balance', true);
+      }
       return null;
     });
   }
