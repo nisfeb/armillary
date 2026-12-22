@@ -352,8 +352,8 @@ is(jsSrc.indexOf("advBody && advBody.dataset.advancedTab === 'catalog'") > 0,
 // live balance refresh in Armillary UI and embeddable Grubbery widget
 is(r.freshness({ stale: 0, fetched: 'x', fetch_ms: 400 }).indexOf('Just now, in 0.4 s') === 0,
   'freshness shows Just now immediately after a live refresh');
-is(jsSrc.indexOf('function refreshBalanceLive') > 0 && jsSrc.indexOf('dd && dd.refreshed === false') > 0 && jsSrc.indexOf('lastAutoBalanceRefreshAt') > 0,
-  'armillary.js deduplicates live balance refresh, auto-refreshes stale balances, and reports unreachable vendor honestly');
+is(jsSrc.indexOf('function refreshBalanceLive') > 0 && jsSrc.indexOf('dd && dd.refreshed === false') > 0 && jsSrc.indexOf('lastAutoBalanceRefreshAt') > 0 && jsSrc.indexOf('liveBalanceVendor') > 0 && jsSrc.indexOf('autoRefreshCooldownMs') > 0 && jsSrc.indexOf('manualBalanceRefreshing') > 0,
+  'armillary.js deduplicates live balance refresh per vendor, backs off on failures, persists busy button across redraws, and reports unreachable vendor honestly');
 is(typeof w.getBalance === 'function' && typeof w.refreshBalance === 'function',
   'ArmillaryWidget exposes getBalance and refreshBalance for Grubbery AI interface');
 is(popLinked.indexOf('data-armw-refresh="1"') > 0 && popLinked.indexOf('Refresh') > 0,
@@ -361,7 +361,7 @@ is(popLinked.indexOf('data-armw-refresh="1"') > 0 && popLinked.indexOf('Refresh'
 var popRefreshing = w.renderPopover(wSample, { rail: 'stored-card', refreshing: true });
 is(popRefreshing.indexOf('data-armw-refresh="1"') > 0 && popRefreshing.indexOf('Refreshing...') > 0 && popRefreshing.indexOf('disabled') > 0,
   'widget popover disables Refresh button while live refresh is in flight');
-is(widgetSrc.indexOf("'/balance/refresh'") > 0 && widgetSrc.indexOf('armillary:balance') > 0 && widgetSrc.indexOf('refreshBalance: function') > 0,
-  'widget.js wires POST /balance/refresh, armillary:balance event, and controller refreshBalance');
+is(widgetSrc.indexOf("'/balance/refresh'") > 0 && widgetSrc.indexOf('armillary:balance') > 0 && widgetSrc.indexOf('balanceDetail(d)') > 0 && widgetSrc.indexOf('refreshBalance: function') > 0,
+  'widget.js wires POST /balance/refresh, normalized armillary:balance event, and controller refreshBalance');
 
 console.log('render-check ok');

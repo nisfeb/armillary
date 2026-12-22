@@ -1258,6 +1258,8 @@
       '<button data-use-reins="1">Use Reins models</button></div>';
   }
   function vendorCard(d, vendor) {
+    var rDis = manualBalanceRefreshing ? ' disabled' : '';
+    var rLbl = manualBalanceRefreshing ? 'Refreshing…' : 'Refresh';
     return '<div class="card"><h2>Vendor connection</h2><p>' +
       (vendor ? '<code>' + esc(vendor) + '</code>' : '<span class="muted">none set</span>') +
       (vendor && d && d.stale !== undefined ? ' <span class="muted">read ' + esc(d.stale) + 's ago</span>' : '') +
@@ -1265,7 +1267,7 @@
       '<div class="field"><label for="v-ship">Vendor ship</label>' +
       '<input id="v-ship" value="' + esc(vendor) + '" placeholder="~wex"></div>' +
       '<div class="field"><label>&nbsp;</label><button data-set-vendor="1">Save</button>' +
-      '<button data-refresh-view="1">Refresh</button></div></div></div>';
+      '<button data-refresh-view="1"' + rDis + '>' + rLbl + '</button></div></div></div>';
   }
   // +checkoutProgressBox: inline invoice generation timer and ready/error
   // UI rendered directly inside the Account top-up panel so the user
@@ -1359,7 +1361,7 @@
       '</div></div>' +
       '<div class="hero-meta-right">' +
       '<span class="vendor-pill">Vendor <code>' + esc(vendor) + '</code></span>' +
-      '<button type="button" data-refresh-view="1">Refresh</button>' +
+      '<button type="button" data-refresh-view="1"' + (manualBalanceRefreshing ? ' disabled' : '') + '>' + (manualBalanceRefreshing ? 'Refreshing…' : 'Refresh') + '</button>' +
       '</div></div>' +
       usageGauge(d) +
       '<p class="muted">' + freshness(d) + '</p>' +
@@ -1514,6 +1516,7 @@
   var myReinsCat = null;
   var watchSaid = { text: '', cls: '' };    // the line the Balance card shows
   var activeCheckout = null;                 // inline checkout timer/result state
+  var manualBalanceRefreshing = false;       // keeps Refresh button busy across redraws
   var render = {
     esc: esc, dollars: dollars, micro: micro, margin: margin,
     providers: providers, reinsSummary: reinsSummary, reinsBanner: reinsBanner, reinsAccountCard: reinsAccountCard, ownUse: ownUse,
@@ -1984,7 +1987,9 @@
   var viewAbort = null;
   var lastViewKey = '';
   var liveBalancePromise = null;
+  var liveBalanceVendor = '';
   var lastAutoBalanceRefreshAt = 0;
+  var autoRefreshCooldownMs = 30000;
   function drawer(gen) {
     var at = location.hash;
     return function (html) {
@@ -2007,32 +2012,43 @@
       if (!silent) say('Set a vendor ship first', true);
       return Promise.resolve(null);
     }
+    if (!silent && manualBalanceRefreshing && liveBalanceVendor === refreshVendor) {
+      return liveBalancePromise || Promise.resolve(null);
+    }
     var startGen = refreshGen;
     var at = location.hash;
     var stopRead = null;
     if (!silent) {
+      manualBalanceRefreshing = true;
       setRefreshButtonsBusy(true);
       stopRead = busy('Refreshing your live balance from ' + refreshVendor);
     }
-    var p = liveBalancePromise;
+    var p = (liveBalancePromise && liveBalanceVendor === refreshVendor) ? liveBalancePromise : null;
     if (!p) {
+      var reqVendor = refreshVendor;
+      liveBalanceVendor = reqVendor;
       p = Promise.all([
         api('/account?fresh=1'),
         api('/plans').catch(function () { return myPlans; }),
       ]).then(function (xs) {
-        liveBalancePromise = null;
+        if (liveBalancePromise === p) { liveBalancePromise = null; liveBalanceVendor = ''; }
         return xs;
       }, function (e) {
-        liveBalancePromise = null;
+        if (liveBalancePromise === p) { liveBalancePromise = null; liveBalanceVendor = ''; }
         throw e;
       });
       liveBalancePromise = p;
     }
     return p.then(function (xs) {
       if (stopRead) stopRead();
-      if (!silent) setRefreshButtonsBusy(false);
+      if (!silent) {
+        manualBalanceRefreshing = false;
+        setRefreshButtonsBusy(false);
+      }
       var dd = xs[0];
       if (dd && dd.balance !== undefined) noteBalance(dd.balance);
+      if (dd && dd.refreshed === false) autoRefreshCooldownMs = 180000;
+      else autoRefreshCooldownMs = 30000;
       var gotVendor = (dd && dd.vendor) || '';
       if (gotVendor !== myVendor || gotVendor !== refreshVendor) return dd;
       myPlans = xs[1] || [];
@@ -2049,7 +2065,11 @@
       return dd;
     }).catch(function (e) {
       if (stopRead) stopRead();
-      if (!silent) setRefreshButtonsBusy(false);
+      if (!silent) {
+        manualBalanceRefreshing = false;
+        setRefreshButtonsBusy(false);
+      }
+      autoRefreshCooldownMs = 180000;
       if (!silent && startGen === refreshGen) say(e.message || 'Could not refresh balance', true);
       return null;
     });
@@ -2116,9 +2136,9 @@
         if (vendor !== myVendor) myPlans = [];
         draw(myAccount(d, myPlans, myReins, myReinsProvs, myReinsCat));
         payWatch();   // a checkout opened before a reload is still watched
-        if (vendor && !(d && d.free) && !liveBalancePromise &&
+        if (vendor && !(d && d.free) && !(liveBalancePromise && liveBalanceVendor === vendor) &&
             (!d.fetched || Number(d.stale || 0) >= 30) &&
-            (Date.now() - lastAutoBalanceRefreshAt) >= 30000) {
+            (Date.now() - lastAutoBalanceRefreshAt) >= autoRefreshCooldownMs) {
           lastAutoBalanceRefreshAt = Date.now();
           refreshBalanceLive({ silent: true });
         }
@@ -2518,7 +2538,11 @@
       var v = document.getElementById('v-ship').value.trim();
       say('setting the vendor');
       myPlans = [];
+      liveBalancePromise = null;
+      liveBalanceVendor = '';
+      manualBalanceRefreshing = false;
       lastAutoBalanceRefreshAt = 0;
+      autoRefreshCooldownMs = 30000;
       post('/vendor', { ship: v }, 'PUT').then(function () { boot(); })
         .catch(function (e) { say(e.message, true); });
     } else if (d.saveSuggested) {

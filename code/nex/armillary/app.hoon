@@ -3260,15 +3260,18 @@
   ;<  lj=json  bind:m  (read-json (rf up (acct-dir src) %'lease.json'))
   =/  held=(unit lease:arm)  (de-lease:arm lj)
   ;<  now=@da  bind:m  get-time:io
-  ;<  reconciled=?  bind:m
-    ?~  held  (pure:(fiber:fiber:nexus ,?) |)
-    ?:  (lth now (add checked.u.held ~s5))
-      (pure:(fiber:fiber:nexus ,?) |)
-    ;<  got=[ok=? why=@t]  bind:(fiber:fiber:nexus ,?)  (reconcile up src)
-    (pure:(fiber:fiber:nexus ,?) &(ok.got !=('no lease' why.got)))
   ;<  ~  bind:m
-    ?:  reconciled  (pure:(fiber:fiber:nexus ,~) ~)
-    (poke-writer up (ship-op 'write-view' src))
+    ?~  held  (pure:(fiber:fiber:nexus ,~) ~)
+    ?:  (lth now (add checked.u.held ~s5))
+      (pure:(fiber:fiber:nexus ,~) ~)
+    ;<  got=[ok=? why=@t]  bind:(fiber:fiber:nexus ,~)  (reconcile up src)
+    ::  stamp checked even on upstream failure so a failing provider cannot
+    ::  be hammered past the 5s per-ship throttle
+    ?:  ok.got  (pure:(fiber:fiber:nexus ,~) ~)
+    (touch-seen up src hash.u.held usage-seen.u.held now)
+  ::  always write-view (FIFO-ordered after any lease-spend/touch-lease) so
+  ::  rev advances and the customer receives a push nudge even when idle
+  ;<  ~  bind:m  (poke-writer up (ship-op 'write-view' src))
   (note-inbox-at up 'refresh' & '' who)
 ::  +do-inbox-op: the op, decoded, turned into writer pokes or spawned
 ::  into /jobs when it talks to an external payment or provider rail.
@@ -6796,21 +6799,24 @@
     ;<  has-acct=?  bind:m  (peek-exists:io (rf 1 (acct-dir our) %'account.json'))
     ?.  has-acct  (pure:m [before |])
     ;<  free=?  bind:m  (free-here 1)
-    ;<  reconciled=?  bind:m
-      ?:  free  (pure:(fiber:fiber:nexus ,?) |)
-      ;<  olj=json  bind:(fiber:fiber:nexus ,?)  (read-json (rf 1 (acct-dir our) %'lease.json'))
-      =/  held=(unit lease:arm)  (de-lease:arm olj)
-      ?~  held  (pure:(fiber:fiber:nexus ,?) |)
-      ;<  now=@da  bind:(fiber:fiber:nexus ,?)  get-time:io
-      ?:  (lth now (add checked.u.held ~s5))
-        (pure:(fiber:fiber:nexus ,?) |)
-      ;<  got=[ok=? why=@t]  bind:(fiber:fiber:nexus ,?)  (reconcile 1 our)
-      (pure:(fiber:fiber:nexus ,?) &(ok.got !=('no lease' why.got)))
     ;<  ~  bind:m
-      ?:  reconciled  (pure:(fiber:fiber:nexus ,~) ~)
-      (poke-writer 1 (ship-op 'write-view' our))
+      ?:  free  (pure:(fiber:fiber:nexus ,~) ~)
+      ;<  olj=json  bind:(fiber:fiber:nexus ,~)  (read-json (rf 1 (acct-dir our) %'lease.json'))
+      =/  held=(unit lease:arm)  (de-lease:arm olj)
+      ?~  held  (pure:(fiber:fiber:nexus ,~) ~)
+      ;<  now=@da  bind:(fiber:fiber:nexus ,~)  get-time:io
+      ?:  (lth now (add checked.u.held ~s5))
+        (pure:(fiber:fiber:nexus ,~) ~)
+      ;<  got=[ok=? why=@t]  bind:(fiber:fiber:nexus ,~)  (reconcile 1 our)
+      ?:  ok.got  (pure:(fiber:fiber:nexus ,~) ~)
+      (touch-seen 1 our hash.u.held usage-seen.u.held now)
+    ;<  ~  bind:m  (poke-writer 1 (ship-op 'write-view' our))
     ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
-    (await-rev-only was-seq was-fet was-rev 12)
+    ;<  r1=[doc=json moved=?]  bind:m  (await-rev-only was-seq was-fet was-rev 5)
+    ?:  moved.r1  (pure:m r1)
+    ;<  mid=json  bind:m  (read-json (rf 1 / %'view.json'))
+    ;<  ~  bind:m  (prod-client (pairs:enjs:format ~[['peek' b+&]]))
+    (await-fetched (gn:arm mid 'fetched_seq') (gs:arm mid 'fetched') 3)
   ?:  has-lease
     ;<  ~  bind:m  (fire-refresh u.vendor)
     ;<  r1=[doc=json moved=?]  bind:m  (await-rev-only was-seq was-fet was-rev 5)
@@ -6861,8 +6867,8 @@
   =/  fresh=?  |(force =('1' (fall (get-key:kv:html-utils 'fresh' args) '')))
   ;<  our=@p  bind:m  get-our:io
   ;<  vj=json  bind:m  (read-json (rf 1 / %'vendor.json'))
-  =/  vtxt=@t  (gs:arm vj 'ship')
-  =/  vendor=(unit @p)  (slaw %p vtxt)
+  =/  vendor=(unit @p)  (slaw %p (gs:arm vj 'ship'))
+  =/  clean-v=@t  ?~(vendor '' (scot %p u.vendor))
   ;<  before=json  bind:m  (read-json (rf 1 / %'view.json'))
   ;<  got=[doc=json refreshed=?]  bind:m
     ?.  fresh  (pure:(fiber:fiber:nexus ,[doc=json refreshed=?]) [before |])
@@ -6876,7 +6882,7 @@
     ?^  held  'proxy'
     'none'
   %^  send-json  eyre-id  200
-  (balance-summary:arm our vtxt free doc.got mode now refreshed.got)
+  (balance-summary:arm our clean-v free doc.got mode now refreshed.got)
 ::  +serve-set-vendor: who this ship buys from. A fresh vendor is told
 ::  hello at once, which is what opens the account over there.
 ::

@@ -472,11 +472,35 @@
       }
     }
 
+    function balanceDetail(d) {
+      var bal = Number((d && d.balance) || 0);
+      var free = !!(d && d.free);
+      var configured = !!(d && d.configured);
+      var closed = !!(d && d.closed);
+      return {
+        self: (d && d.self) || '',
+        vendor: (d && d.vendor) || '',
+        configured: configured,
+        free: free,
+        closed: closed,
+        funded: !!(d && d.funded),
+        low_balance: !free && configured && !closed && bal > 0 && bal < 1000000,
+        balance: bal,
+        balance_text: (d && d.balance_text) || formatUsd(bal, free),
+        status: (d && d.status) || '',
+        lease: (d && d.lease) || null,
+        stale: Number((d && d.stale) || 0),
+        fetched: (d && d.fetched) || '',
+        refreshed: !!(d && d.refreshed),
+        usage: d,
+      };
+    }
+
     function notifyUsage(d) {
       if (typeof options.onUsage === 'function') options.onUsage(d);
       try {
         container.dispatchEvent(new CustomEvent('armillary:usage', { detail: d, bubbles: true }));
-        container.dispatchEvent(new CustomEvent('armillary:balance', { detail: d, bubbles: true }));
+        container.dispatchEvent(new CustomEvent('armillary:balance', { detail: balanceDetail(d), bubbles: true }));
       } catch (_) {}
     }
 
@@ -675,6 +699,9 @@
         state.statusText = 'Refreshing balance...';
         state.statusLive = state.statusText;
         draw();
+        // refresh(true) calls GET /api/usage?fresh=1, which runs the same live
+        // vendor lease reconciliation as POST /api/balance/refresh while also
+        // refreshing the 30-day gauge and top-up state in one round trip.
         refresh(true).then(function (d) {
           if (destroyed) return;
           state.refreshing = false;
