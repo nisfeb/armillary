@@ -889,13 +889,17 @@
   (gs jon 'message')
 ::  +swap-model: the customer's body as it goes upstream: our catalog
 ::  id replaced by the provider's, and stream dropped, since iris
-::  answers whole bodies. Everything else passes through untouched.
+::  answers whole bodies. usage and provider are OpenRouter's own
+::  request fields: a strict server (Gemini's OpenAI route) is reported
+::  to refuse fields it does not know, so only OpenRouter is sent them.
+::  Everything else passes through untouched.
 ::
 ++  swap-model
-  |=  [jon=json upstream=@t]
+  |=  [jon=json upstream=@t router=?]
   ^-  json
   ?.  ?=([%o *] jon)  jon
   =/  m=(map @t json)  (~(del by p.jon) 'stream')
+  =?  m  !router  (~(del by (~(del by m) 'usage')) 'provider')
   [%o (~(put by m) 'model' s+upstream)]
 ::  +is-stream: did the customer ask for a stream
 ::

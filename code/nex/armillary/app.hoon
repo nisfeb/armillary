@@ -6447,7 +6447,7 @@
       %embeddings     (charge:arm (div (add size 3) 4) in.u.row)
       %transcription  (worst-audio size)
     ==
-  =/  body=json  (swap-model:arm jon upstream.u.row)
+  =/  body=json  (swap-model:arm jon upstream.u.row ?=(%openrouter kind.u.p))
   ::  OpenRouter says what a chat cost when asked, which the charge then
   ::  follows: token prices miss cache writes, reasoning and a price
   ::  that moved since the import
