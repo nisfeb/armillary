@@ -382,12 +382,19 @@
     (expect-eq !>('') !>((read-error:arm '{"ok":true}')))
   ==
 ++  test-swap-model
-  =/  body=json  (jo '{"model":"stub/alpha","stream":true,"messages":[]}')
-  =/  got=json  (swap-model:arm body 'up/x')
+  =/  body=json
+    (jo '{"model":"stub/alpha","stream":true,"messages":[],"tools":[],"usage":{"include":true},"provider":{"zdr":true}}')
+  =/  got=json  (swap-model:arm body 'up/x' &)
+  =/  other=json  (swap-model:arm body 'up/x' |)
   ;:  weld
     (expect-eq !>('up/x') !>((gs:arm got 'model')))
     (expect !>(!(has-key:arm got 'stream')))
     (expect !>((has-key:arm got 'messages')))
+  ::  OpenRouter's own fields go to OpenRouter and to no other server
+    (expect !>(&((has-key:arm got 'usage') (has-key:arm got 'provider'))))
+    (expect !>(!|((has-key:arm other 'usage') (has-key:arm other 'provider') (has-key:arm other 'stream'))))
+    (expect !>(&((has-key:arm other 'messages') (has-key:arm other 'tools'))))
+    (expect-eq !>('up/x') !>((gs:arm other 'model')))
   ==
 ++  test-is-stream
   ;:  weld

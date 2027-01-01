@@ -597,6 +597,16 @@ want = -(-40 * IN // 1000000) + -(-20 * OUT // 1000000)
 check('it is charged at the catalog\'s token prices',
       len(rows) == before + 1 and rows[0].get('model') == 'box/decider' and rows[0].get('amount') == want
       and rows[0].get('in') == 40 and rows[0].get('out') == 20, (want, rows[:1]))
+# the customer's own chat there, with the fields an OpenRouter client adds
+code, d = curl('POST', V1 + '/chat/completions',
+               {'model': 'box/decider', 'messages': message('hi'), 'max_tokens': 50,
+                'usage': {'include': True}, 'provider': {'zdr': True}}, jar=None, bearer=SEC1)
+code2, seen = curl('GET', STUB + '/stub/requests', jar=None)
+last = dictish(dictish(seen).get('last'))
+check('a chat on a server that is not OpenRouter goes without OpenRouter\'s own fields',
+      code == 200 and last.get('model') == 'stub/decider' and last.get('max_tokens') == 50
+      and 'provider' not in last and 'usage' not in last, (code, last))
+settle(2)
 curl('PUT', API + '/suggested', {'tiers': {'frontier': 'stub/alpha', 'decision': 'box/badjson'}, 'features': {}})
 settle()
 before = len(ledger())
